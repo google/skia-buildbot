@@ -75,6 +75,9 @@ var (
 
 	//go:embed test_cases/fail_toctou_openat.cpp
 	testCaseFailToctouOpenat string
+
+	//go:embed test_cases/fail_prefix_boundary.cpp
+	testCaseFailPrefixBoundary string
 )
 
 // Files used to mock the Skia repo.
@@ -257,6 +260,7 @@ func main() {
 		{"Fail /proc/thread-self", testCaseFailProcThreadSelf, false},
 		{"Fail openat2 write", testCaseFailOpenat2Write, false},
 		{"Fail toctou openat", testCaseFailToctouOpenat, false},
+		{"Fail prefix boundary", testCaseFailPrefixBoundary, false},
 	}
 
 	for _, tc := range tests {

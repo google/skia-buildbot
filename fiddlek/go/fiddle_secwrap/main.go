@@ -27,52 +27,77 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setLimits() {
-	var rLimit unix.Rlimit
-	rLimit.Cur = 20
-	rLimit.Max = 20
-	if err := unix.Setrlimit(unix.RLIMIT_CPU, &rLimit); err != nil {
-		fmt.Fprintf(os.Stderr, "setrlimit(RLIMIT_CPU): %v\n", err)
-	}
-
-	// Limit to 2G of Address space.
-	rLimit.Cur = 2000000000
-	rLimit.Max = 2000000000
-	if err := unix.Setrlimit(unix.RLIMIT_AS, &rLimit); err != nil {
-		fmt.Fprintf(os.Stderr, "setrlimit(RLIMIT_AS): %v\n", err)
+// Lock the main goroutine to the initial OS thread (TID == PID) during init()
+// before the Go runtime unlocks it prior to calling main(), ensuring
+// PTRACE_TRACEME in doChild() runs on the thread PID expected by doTrace().
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == "--child" {
+		runtime.LockOSThread()
 	}
 }
 
-func doChild(args []string) error {
-	// See https://man7.org/linux/man-pages/man2/ptrace.2.html for information
-	// about ptrace.
-	if _, _, err := unix.Syscall(unix.SYS_PTRACE, unix.PTRACE_TRACEME, 0, 0); err != 0 {
-		return skerr.Wrapf(err, "ptrace TRACEME")
+func slicePtrFromStrings(strs []string) ([]*byte, error) {
+	ptrs := make([]*byte, len(strs)+1)
+	for i, s := range strs {
+		p, err := unix.BytePtrFromString(s)
+		if err != nil {
+			return nil, err
+		}
+		ptrs[i] = p
 	}
-	if err := unix.Kill(unix.Getpid(), unix.SIGSTOP); err != nil {
-		return skerr.Wrap(err)
-	}
+	return ptrs, nil
+}
 
-	setLimits()
+func doChild(args []string) error {
+	runtime.LockOSThread()
 
 	filter := buildSeccompFilter()
 	prog := &unix.SockFprog{
 		Len:    uint16(len(filter)),
 		Filter: &filter[0],
 	}
-
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return skerr.Wrapf(err, "prctl(NO_NEW_PRIVS)")
+	argv0p, err := unix.BytePtrFromString(args[0])
+	if err != nil {
+		return skerr.Wrap(err)
 	}
-
-	if _, _, err := unix.Syscall6(unix.SYS_PRCTL, unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(prog)), 0, 0, 0); err != 0 {
-		return skerr.Wrapf(err, "prctl(SECCOMP)")
+	argvp, err := slicePtrFromStrings(args)
+	if err != nil {
+		return skerr.Wrap(err)
 	}
-
-	if err := unix.Exec(args[0], args, os.Environ()); err != nil {
-		_ = unix.Kill(unix.Getpid(), unix.SIGKILL)
-		return skerr.Wrapf(err, "Couldn't run child")
+	envvp, err := slicePtrFromStrings(os.Environ())
+	if err != nil {
+		return skerr.Wrap(err)
 	}
+	rLimitCPU := unix.Rlimit{Cur: 20, Max: 20}
+	rLimitAS := unix.Rlimit{Cur: 2000000000, Max: 2000000000}
+	pid := uintptr(unix.Getpid())
+
+	// Perform the entire ptrace/seccomp/execve sequence using RawSyscall so the
+	// Go scheduler (entersyscall/exitsyscall) and garbage collector never run
+	// after PTRACE_TRACEME or after the seccomp filter is installed.
+	if _, _, errno := unix.RawSyscall(unix.SYS_PTRACE, unix.PTRACE_TRACEME, 0, 0); errno != 0 {
+		return skerr.Wrapf(errno, "ptrace TRACEME")
+	}
+	if _, _, errno := unix.RawSyscall(unix.SYS_KILL, pid, uintptr(unix.SIGSTOP), 0); errno != 0 {
+		return skerr.Wrap(errno)
+	}
+	_, _, _ = unix.RawSyscall(unix.SYS_SETRLIMIT, unix.RLIMIT_CPU, uintptr(unsafe.Pointer(&rLimitCPU)), 0)
+	_, _, _ = unix.RawSyscall(unix.SYS_SETRLIMIT, unix.RLIMIT_AS, uintptr(unsafe.Pointer(&rLimitAS)), 0)
+	if _, _, errno := unix.RawSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
+		return skerr.Wrapf(errno, "prctl(NO_NEW_PRIVS)")
+	}
+	if _, _, errno := unix.RawSyscall6(unix.SYS_PRCTL, unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(prog)), 0, 0, 0); errno != 0 {
+		return skerr.Wrapf(errno, "prctl(SECCOMP)")
+	}
+	if _, _, errno := unix.RawSyscall(unix.SYS_EXECVE, uintptr(unsafe.Pointer(argv0p)), uintptr(unsafe.Pointer(&argvp[0])), uintptr(unsafe.Pointer(&envvp[0]))); errno != 0 {
+		_, _, _ = unix.RawSyscall(unix.SYS_KILL, pid, uintptr(unix.SIGKILL), 0)
+		return skerr.Wrapf(errno, "Couldn't run child")
+	}
+	runtime.KeepAlive(filter)
+	runtime.KeepAlive(prog)
+	runtime.KeepAlive(argv0p)
+	runtime.KeepAlive(argvp)
+	runtime.KeepAlive(envvp)
 	return nil
 }
 
@@ -99,9 +124,9 @@ func isShellCommand(name string) bool {
 }
 
 var (
-	mkdirAllowedPrefixes    = []string{"/tmp", "/var/cache/fontconfig", "/home/skia/.cache/fontconfig"}
-	unlinkAllowedPrefixes   = []string{"/tmp", "/home/skia/.cache/fontconfig"}
-	writingAllowedPrefixes  = []string{"/tmp/", "/var/cache/fontconfig", "/home/skia/.cache/fontconfig", "/dev/null"}
+	mkdirAllowedPrefixes    = []string{"/tmp/", "/var/cache/fontconfig/", "/home/skia/.cache/fontconfig/"}
+	unlinkAllowedPrefixes   = []string{"/tmp/", "/home/skia/.cache/fontconfig/"}
+	writingAllowedPrefixes  = []string{"/tmp/", "/var/cache/fontconfig/", "/home/skia/.cache/fontconfig/", "/dev/null"}
 	linkAllowedPrefixes     = []string{"/tmp/"}
 	mknodAllowedPrefixes    = []string{"/tmp/"}
 	renameAllowedPrefixes   = []string{"/tmp/"}
@@ -112,7 +137,7 @@ var (
 		"/etc/debian_version",
 		"/etc/env.d/",
 		"/etc/fiddle/",
-		"/etc/fonts",
+		"/etc/fonts/",
 		"/etc/gentoo-release",
 		"/etc/glvnd/",
 		"/etc/ld.so.cache",
@@ -121,7 +146,7 @@ var (
 		"/etc/lsb-release",
 		"/etc/os-release",
 		"/etc/redhat-release",
-		"/home/skia/.cache/fontconfig",
+		"/home/skia/.cache/fontconfig/",
 		"/lib/",
 		"/mnt/pd0/",
 		"/proc/self/cgroup",
@@ -134,14 +159,14 @@ var (
 		"/proc/self/status",
 		"/sys/fs/",
 		"/sys/devices/system/cpu/",
-		"/tmp",
+		"/tmp/",
 		"/usr/etc/",
 		"/usr/lib/",
 		"/usr/lib32/",
-		"/usr/local/lib",
-		"/usr/local/share/fonts",
+		"/usr/local/lib/",
+		"/usr/local/share/fonts/",
 		"/usr/share/",
-		"/var/cache/fontconfig",
+		"/var/cache/fontconfig/",
 		"skia.conf",
 	}
 )
@@ -270,11 +295,36 @@ func matchesPrefixes(rawPath string, prefixes []string) (string, bool) {
 	}
 	normalized := procSelfTaskRegex.ReplaceAllString(current, "/proc/self/")
 	for _, prefix := range prefixes {
-		if strings.HasPrefix(normalized, prefix) {
+		if strings.HasSuffix(prefix, "/") {
+			if strings.HasPrefix(normalized, prefix) || normalized+"/" == prefix {
+				return normalized, true
+			}
+		} else if normalized == prefix {
 			return normalized, true
 		}
 	}
 	return normalized, false
+}
+
+var procSelfFdRegex = regexp.MustCompile(`^/proc/self/fd/[0-9]+$`)
+
+// isAncestorOfPrefix returns true if normalized is a parent directory of at
+// least one of the given prefixes (e.g. "/usr" for "/usr/bin/"). libc's
+// realpath() calls readlink() on each parent component starting from "/".
+func isAncestorOfPrefix(normalized string, prefixes []string) bool {
+	if normalized == "" {
+		return false
+	}
+	dirPrefix := normalized + "/"
+	if normalized == "/" {
+		dirPrefix = "/"
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(prefix, dirPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // testAgainstPrefixes verifies that the given name begins with one of the given
@@ -297,6 +347,9 @@ func testAgainstPrefixes(child int, dirfd int, caller string, name string, prefi
 	}
 
 	normalized, okay := matchesPrefixes(rawPath, prefixes)
+	if !okay && (caller == "readlink" || caller == "readlinkat") {
+		okay = isAncestorOfPrefix(normalized, prefixes) || procSelfFdRegex.MatchString(normalized)
+	}
 	if !okay {
 		fmt.Fprintf(os.Stderr, "Invalid filename: %s (normalized: %s)\n", name, normalized)
 		fmt.Fprintf(os.Stderr, "%s: %s\n", caller, name)
@@ -491,7 +544,6 @@ func buildSeccompFilter() []unix.SockFilter {
 		unix.SYS_PRLIMIT64,
 		unix.SYS_PWRITE64,
 		unix.SYS_READ,
-		unix.SYS_READLINK,
 		unix.SYS_RSEQ,
 		unix.SYS_RT_SIGACTION,
 		unix.SYS_RT_SIGPENDING,
@@ -656,7 +708,12 @@ func doTrace(child int, allowedExec string) int {
 					// Freeze all other tasks before inspecting user-space memory and keep
 					// them frozen until the kernel finishes executing this syscall so a
 					// second thread cannot modify syscall arguments (TOCTOU).
-					otherTids := getOtherTasks(wpid, knownTasks, inVfork)
+					// Only do this when running the untrusted fiddle binary (!buildMode),
+					// as buildMode runs trusted ninja/clang subprocesses.
+					var otherTids []int
+					if !buildMode {
+						otherTids = getOtherTasks(wpid, knownTasks, inVfork)
+					}
 					var pausedTids []int
 					if len(otherTids) > 0 {
 						alreadyPending := make(map[int]bool, len(pendingEvents))

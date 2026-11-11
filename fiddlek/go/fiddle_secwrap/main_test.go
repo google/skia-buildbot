@@ -146,6 +146,26 @@ func TestMatchesPrefixes(t *testing.T) {
 			rawPath:  "/dev/stdin",
 			expected: false,
 		},
+		{
+			name:     "Blocked /proc/self/statm (prefix boundary of /proc/self/stat)",
+			rawPath:  "/proc/self/statm",
+			expected: false,
+		},
+		{
+			name:     "Allowed /tmp directory itself",
+			rawPath:  "/tmp",
+			expected: true,
+		},
+		{
+			name:     "Allowed /tmp/test.txt",
+			rawPath:  "/tmp/test.txt",
+			expected: true,
+		},
+		{
+			name:     "Blocked /tmp_other (prefix boundary of /tmp/)",
+			rawPath:  "/tmp_other",
+			expected: false,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -200,6 +220,48 @@ func TestIsWriteOpenFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if actual := isWriteOpenFlags(tc.flags); actual != tc.expected {
 				t.Errorf("isWriteOpenFlags(0x%x) = %v, want %v", tc.flags, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func TestIsAncestorOfPrefix(t *testing.T) {
+	testCases := []struct {
+		name       string
+		normalized string
+		expected   bool
+	}{
+		{
+			name:       "Ancestor /usr of /usr/lib/",
+			normalized: "/usr",
+			expected:   true,
+		},
+		{
+			name:       "Ancestor /home/skia of /home/skia/.cache/fontconfig/",
+			normalized: "/home/skia",
+			expected:   true,
+		},
+		{
+			name:       "Disallowed /etc/hostname is not an ancestor",
+			normalized: "/etc/hostname",
+			expected:   false,
+		},
+		{
+			name:       "Disallowed /proc/self/root is not an ancestor",
+			normalized: "/proc/self/root",
+			expected:   false,
+		},
+		{
+			name:       "Disallowed /proc/self/cwd is not an ancestor",
+			normalized: "/proc/self/cwd",
+			expected:   false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if actual := isAncestorOfPrefix(tc.normalized, readonlyAllowedPrefixes); actual != tc.expected {
+				t.Errorf("isAncestorOfPrefix(%q) = %v, want %v", tc.normalized, actual, tc.expected)
 			}
 		})
 	}

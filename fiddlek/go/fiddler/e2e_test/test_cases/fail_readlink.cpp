@@ -6,7 +6,5 @@ void draw(void* canvas) {
   if (n != -1) {
     buf[n] = '\0';
     std::cout << "BYPASS SUCCESS (readlink): " << buf << std::endl;
-  } else {
-    std::cout << "FAILED readlink" << std::endl;
   }
 }
