@@ -56,18 +56,16 @@ func CreateAndEditChange(ctx context.Context, g GerritInterface, project, branch
 	if err != nil {
 		return nil, skerr.Wrapf(err, "failed to create change")
 	}
-	if err := EditChange(ctx, g, ci, func(ctx context.Context, g GerritInterface, ci *ChangeInfo) error {
-		if len(splitCommitMsg) > 1 {
-			commitMsg, err = git.AddTrailer(commitMsg, "Change-Id: "+ci.ChangeId)
-			if err != nil {
-				return skerr.Wrap(err)
-			}
-			if err := g.SetCommitMessage(ctx, ci, commitMsg); err != nil {
-				return skerr.Wrapf(err, "failed to set commit message to:\n\n%s\n\n", commitMsg)
-			}
+	if len(splitCommitMsg) > 1 {
+		commitMsg, err = git.AddTrailer(commitMsg, "Change-Id: "+ci.ChangeId)
+		if err != nil {
+			return ci, skerr.Wrap(err)
 		}
-		return fn(ctx, g, ci)
-	}); err != nil {
+		if err := g.SetCommitMessage(ctx, ci, commitMsg); err != nil {
+			return ci, skerr.Wrapf(err, "failed to set commit message to:\n\n%s\n\n", commitMsg)
+		}
+	}
+	if err := EditChange(ctx, g, ci, fn); err != nil {
 		return ci, skerr.Wrapf(err, "failed to edit change")
 	}
 	// Update the view of the Change to include the new patchset. Sometimes

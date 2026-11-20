@@ -11,14 +11,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.skia.org/infra/go/mockhttpclient"
+	"golang.org/x/oauth2"
 )
 
 func TestResponse2xxOnly(t *testing.T) {
@@ -304,4 +308,257 @@ func TestCrossOriginResourcePolicy_Success(t *testing.T) {
 	h.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "cross-origin", w.Header().Get("Cross-Origin-Resource-Policy"))
+}
+
+func TestClientConfig_RefreshesTokenDuringRetries(t *testing.T) {
+	run := func(t *testing.T, retry4XX bool, firstStatus int) {
+		var tokenCalls atomic.Int32
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := tokenCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				// expires_in=1 is within oauth2's 10s expiry delta, so the next
+				// Token() call refreshes immediately without sleeping.
+				_, err := io.WriteString(w, `{"access_token":"token-1","refresh_token":"refresh-token","token_type":"Bearer","expires_in":1}`)
+				assert.NoError(t, err)
+				return
+			}
+			_, err := io.WriteString(w, `{"access_token":"token-2","refresh_token":"refresh-token","token_type":"Bearer","expires_in":3600}`)
+			assert.NoError(t, err)
+		}))
+		defer tokenServer.Close()
+
+		var mu sync.Mutex
+		var gotAuthHeaders []string
+		var gotBodies []string
+		apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			mu.Lock()
+			gotAuthHeaders = append(gotAuthHeaders, r.Header.Get("Authorization"))
+			gotBodies = append(gotBodies, string(body))
+			attempt := len(gotAuthHeaders)
+			mu.Unlock()
+			if attempt == 1 {
+				w.WriteHeader(firstStatus)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer apiServer.Close()
+
+		oauthCfg := &oauth2.Config{
+			Endpoint: oauth2.Endpoint{
+				TokenURL: tokenServer.URL,
+			},
+		}
+		ts := oauthCfg.TokenSource(context.Background(), &oauth2.Token{
+			RefreshToken: "refresh-token",
+			Expiry:       time.Now().Add(-time.Hour),
+		})
+
+		cfg := DefaultClientConfig().WithTokenSource(ts).With2xxOnly()
+		cfg.Retries = &BackOffConfig{
+			initialInterval:     10 * time.Millisecond,
+			maxInterval:         20 * time.Millisecond,
+			maxElapsedTime:      2 * time.Second,
+			randomizationFactor: 0,
+			backOffMultiplier:   1.5,
+			retry4XX:            retry4XX,
+		}
+		client := cfg.Client()
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, apiServer.URL+"/test", strings.NewReader("payload"))
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		require.Equal(t, int32(2), tokenCalls.Load())
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, []string{"Bearer token-1", "Bearer token-2"}, gotAuthHeaders)
+		require.Equal(t, []string{"payload", "payload"}, gotBodies)
+	}
+
+	t.Run("5xx retry refreshes token", func(t *testing.T) {
+		run(t, false, http.StatusServiceUnavailable)
+	})
+	t.Run("401 retry with retry4XX refreshes token", func(t *testing.T) {
+		run(t, true, http.StatusUnauthorized)
+	})
+}
+
+func TestClientConfig_TokenFetchErrorRetryBehavior(t *testing.T) {
+	t.Run("permanent 4xx RetrieveError is not retried", func(t *testing.T) {
+		var tokenCalls atomic.Int32
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tokenCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := io.WriteString(w, `{"error":"invalid_grant","error_description":"Token has been revoked"}`)
+			assert.NoError(t, err)
+		}))
+		defer tokenServer.Close()
+
+		var apiCalls atomic.Int32
+		apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			apiCalls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer apiServer.Close()
+
+		oauthCfg := &oauth2.Config{
+			Endpoint: oauth2.Endpoint{
+				TokenURL:  tokenServer.URL,
+				AuthStyle: oauth2.AuthStyleInParams,
+			},
+		}
+		ts := oauthCfg.TokenSource(context.Background(), &oauth2.Token{
+			RefreshToken: "revoked-refresh-token",
+			Expiry:       time.Now().Add(-time.Hour),
+		})
+
+		cfg := DefaultClientConfig().WithTokenSource(ts).With2xxOnly()
+		cfg.Retries = &BackOffConfig{
+			initialInterval:     10 * time.Millisecond,
+			maxInterval:         20 * time.Millisecond,
+			maxElapsedTime:      2 * time.Second,
+			randomizationFactor: 0,
+			backOffMultiplier:   1.5,
+			retry4XX:            true,
+		}
+		client := cfg.Client()
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, apiServer.URL+"/test", nil)
+		require.NoError(t, err)
+		_, err = client.Do(req)
+		require.Error(t, err)
+		var retrieveErr *oauth2.RetrieveError
+		require.ErrorAs(t, err, &retrieveErr)
+		require.Equal(t, "invalid_grant", retrieveErr.ErrorCode)
+		require.Equal(t, int32(1), tokenCalls.Load())
+		require.Equal(t, int32(0), apiCalls.Load())
+	})
+
+	t.Run("transient 5xx RetrieveError is retried", func(t *testing.T) {
+		var tokenCalls atomic.Int32
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tokenCalls.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, err := io.WriteString(w, `{"access_token":"recovered-token","refresh_token":"refresh-token","token_type":"Bearer","expires_in":3600}`)
+			assert.NoError(t, err)
+		}))
+		defer tokenServer.Close()
+
+		var mu sync.Mutex
+		var gotAuth string
+		apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			gotAuth = r.Header.Get("Authorization")
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer apiServer.Close()
+
+		oauthCfg := &oauth2.Config{
+			Endpoint: oauth2.Endpoint{
+				TokenURL:  tokenServer.URL,
+				AuthStyle: oauth2.AuthStyleInParams,
+			},
+		}
+		ts := oauthCfg.TokenSource(context.Background(), &oauth2.Token{
+			RefreshToken: "refresh-token",
+			Expiry:       time.Now().Add(-time.Hour),
+		})
+
+		cfg := DefaultClientConfig().WithTokenSource(ts).With2xxOnly()
+		cfg.Retries = &BackOffConfig{
+			initialInterval:     10 * time.Millisecond,
+			maxInterval:         20 * time.Millisecond,
+			maxElapsedTime:      2 * time.Second,
+			randomizationFactor: 0,
+			backOffMultiplier:   1.5,
+		}
+		client := cfg.Client()
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, apiServer.URL+"/test", nil)
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, int32(2), tokenCalls.Load())
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, "Bearer recovered-token", gotAuth)
+	})
+}
+
+func TestBackOffTransport_BodyClosingAndNoBodySentinel(t *testing.T) {
+	cfg := &BackOffConfig{
+		initialInterval:     10 * time.Millisecond,
+		maxInterval:         20 * time.Millisecond,
+		maxElapsedTime:      500 * time.Millisecond,
+		randomizationFactor: 0,
+		backOffMultiplier:   1.5,
+	}
+
+	t.Run("closes original request body", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "body")
+		require.NoError(t, err)
+		_, err = f.WriteString("hello")
+		require.NoError(t, err)
+		_, err = f.Seek(0, io.SeekStart)
+		require.NoError(t, err)
+
+		var gotBodies []string
+		attempts := 0
+		bt := NewConfiguredBackOffTransport(cfg, RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			b, readErr := io.ReadAll(req.Body)
+			require.NoError(t, readErr)
+			gotBodies = append(gotBodies, string(b))
+			attempts++
+			w := httptest.NewRecorder()
+			if attempts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			} else {
+				w.WriteHeader(http.StatusOK)
+			}
+			return w.Result(), nil
+		}))
+
+		req, err := http.NewRequest(http.MethodPost, "http://example.com/upload", f)
+		require.NoError(t, err)
+		resp, err := bt.RoundTrip(req)
+		require.NoError(t, err)
+		ReadAndClose(resp.Body)
+		require.Equal(t, []string{"hello", "hello"}, gotBodies)
+
+		// Verify the original file body was closed by BackOffTransport.
+		buf := make([]byte, 1)
+		_, err = f.Read(buf)
+		require.ErrorIs(t, err, os.ErrClosed)
+	})
+
+	t.Run("preserves http.NoBody sentinel", func(t *testing.T) {
+		var sawNoBody bool
+		bt := NewConfiguredBackOffTransport(cfg, RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			sawNoBody = req.Body == http.NoBody
+			w := httptest.NewRecorder()
+			w.WriteHeader(http.StatusOK)
+			return w.Result(), nil
+		}))
+
+		req, err := http.NewRequest(http.MethodPost, "http://example.com/empty", http.NoBody)
+		require.NoError(t, err)
+		resp, err := bt.RoundTrip(req)
+		require.NoError(t, err)
+		ReadAndClose(resp.Body)
+		require.True(t, sawNoBody)
+	})
 }

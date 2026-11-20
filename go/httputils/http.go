@@ -174,18 +174,18 @@ func (c ClientConfig) Client() *http.Client {
 	if c.Metrics {
 		t = NewMetricsTransport(t)
 	}
+	if c.TokenSource != nil {
+		t = &oauth2.Transport{
+			Source: c.TokenSource,
+			Base:   t,
+		}
+	}
 	if c.Retries != nil {
 		if c.RequestTimeout != 0 && c.Retries.maxElapsedTime > c.RequestTimeout {
 			sklog.Warningf("Setting ClientConfig.Retries.maxElapsedTime to value of ClientConfig.RequestTimeout. Was %s, now %s.", c.Retries.maxElapsedTime, c.RequestTimeout)
 			c.Retries.maxElapsedTime = c.RequestTimeout
 		}
 		t = NewConfiguredBackOffTransport(c.Retries, t)
-	}
-	if c.TokenSource != nil {
-		t = &oauth2.Transport{
-			Source: c.TokenSource,
-			Base:   t,
-		}
 	}
 	if c.Response2xxOnly {
 		t = Response2xxOnlyTransport{t}
@@ -350,6 +350,14 @@ func NewConfiguredBackOffTransport(config *BackOffConfig, base http.RoundTripper
 	}
 }
 
+func isPermanentTokenError(err error) bool {
+	var retrieveErr *oauth2.RetrieveError
+	return errors.As(err, &retrieveErr) && retrieveErr.Response != nil &&
+		retrieveErr.Response.StatusCode >= 400 && retrieveErr.Response.StatusCode <= 499 &&
+		retrieveErr.Response.StatusCode != http.StatusRequestTimeout &&
+		retrieveErr.Response.StatusCode != http.StatusTooManyRequests
+}
+
 // RoundTrip implements the RoundTripper interface.
 func (t *BackOffTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Initialize the exponential backoff client.
@@ -364,8 +372,12 @@ func (t *BackOffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	// Make a copy of the request's Body so that we can reuse it if the request
 	// needs to be backed off and retried.
 	bodyBuf := bytes.Buffer{}
-	if req.Body != nil {
-		if _, err := bodyBuf.ReadFrom(req.Body); err != nil {
+	hasBody := req.Body != nil && req.Body != http.NoBody
+	if hasBody {
+		origBody := req.Body
+		_, err := bodyBuf.ReadFrom(origBody)
+		util.Close(origBody)
+		if err != nil {
 			return nil, skerr.Wrapf(err, "Failed to read request body")
 		}
 	}
@@ -373,14 +385,18 @@ func (t *BackOffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	var resp *http.Response
 	var err error
 	roundTripOp := func() error {
-		if req.Body != nil {
-			req.Body = io.NopCloser(bytes.NewBufferString(bodyBuf.String()))
+		attemptReq := req.Clone(req.Context())
+		if hasBody {
+			attemptReq.Body = io.NopCloser(bytes.NewReader(bodyBuf.Bytes()))
 		}
 		if resp != nil {
 			panic("Expected notifyFunc to be called between retries.")
 		}
-		resp, err = t.Transport.RoundTrip(req)
+		resp, err = t.Transport.RoundTrip(attemptReq)
 		if err != nil {
+			if isPermanentTokenError(err) {
+				return backoff.Permanent(err)
+			}
 			return err
 		}
 		if resp != nil {

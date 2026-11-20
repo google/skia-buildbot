@@ -27,5 +27,6 @@ go_test(
         "//go/mockhttpclient",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

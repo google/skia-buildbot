@@ -27,13 +27,17 @@ go_library(
 go_test(
     name = "gerrit_test",
     srcs = [
+        "change_edit_helpers_test.go",
         "config_test.go",
         "gerrit_test.go",
     ],
     embed = [":gerrit"],
     deps = [
+        "//go/gerrit/mocks",
         "//go/httputils",
         "//go/mockhttpclient",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//mock",
         "@com_github_stretchr_testify//require",
     ],
 )
