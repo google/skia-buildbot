@@ -52,10 +52,14 @@ func NewFreeTypeForTesting(t sktest.TestingT, cfg *config.FreeTypeParentConfig) 
 }
 
 func MockGitilesFileForUpdate(parentGitiles *gitiles_mocks.GitilesRepo, cfg *config.GitilesParentConfig, parentHead string, fileContent map[string]string) {
-	parentGitiles.On("ResolveRef", testutils.AnyContext, git.MainBranch).Return(parentHead, nil).Once()
+	MockGitilesFileForUpdateCached(parentGitiles, parentHead)
 	for _, path := range pathsFromDep(cfg.Dep) {
 		parentGitiles.On("ReadFileAtRef", testutils.AnyContext, path, parentHead).Return([]byte(fileContent[path]), nil).Once()
 	}
+}
+
+func MockGitilesFileForUpdateCached(parentGitiles *gitiles_mocks.GitilesRepo, parentHead string) {
+	parentGitiles.On("ResolveRef", testutils.AnyContext, git.MainBranch).Return(parentHead, nil).Once()
 }
 
 func pathsFromDep(cfg *config.DependencyConfig) []string {

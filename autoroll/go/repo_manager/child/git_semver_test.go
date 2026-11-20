@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.skia.org/infra/autoroll/go/repo_manager/common/gitiles_common"
+	"go.skia.org/infra/autoroll/go/config"
 	"go.skia.org/infra/autoroll/go/revision"
 	"go.skia.org/infra/go/gitiles/mocks"
 	"go.skia.org/infra/go/semver"
@@ -19,15 +19,15 @@ import (
 )
 
 func setupGitSemVerChild(t *testing.T, regex string) (*gitSemVerChild, *mocks.GitilesRepo) {
-	parser, err := semver.NewParser(regex)
-	require.NoError(t, err)
 	mockRepo := &mocks.GitilesRepo{}
-	return &gitSemVerChild{
-		repo: &gitiles_common.GitilesRepo{
-			GitilesRepo: mockRepo,
+	c, err := NewGitSemVerChild(t.Context(), &config.GitSemVerChildConfig{
+		Gitiles: &config.GitilesConfig{
+			RepoUrl: "https://github.com/google/skia",
 		},
-		semVerParser: parser,
-	}, mockRepo
+		VersionRegex: regex,
+	}, mockRepo)
+	require.NoError(t, err)
+	return c, mockRepo
 }
 
 func TestGitSemVerChild_getVersions(t *testing.T) {
@@ -133,7 +133,7 @@ func TestGitSemVerChild_GetRevision(t *testing.T) {
 }
 
 func TestGitSemVerChild_LogRevisions(t *testing.T) {
-	c, mockRepo := setupGitSemVerChild(t, `v(\d+)\.(\d+)\.(\d+)`)
+	c, _ := setupGitSemVerChild(t, `v(\d+)\.(\d+)\.(\d+)`)
 
 	const ver100 = "v1.0.0"
 	const ver110 = "v1.1.0"
@@ -200,65 +200,55 @@ func TestGitSemVerChild_LogRevisions(t *testing.T) {
 	c.fixupRevision(revC, hashToVersions)
 	c.fixupRevision(revD, hashToVersions)
 
-	mockDetails := func(commits ...*vcsinfo.LongCommit) {
-		for _, commit := range commits {
+	check := func(t *testing.T, fromRev, toRev *revision.Revision, expect []*revision.Revision, expectedDetailCommits ...*vcsinfo.LongCommit) {
+		c, mockRepo := setupGitSemVerChild(t, `v(\d+)\.(\d+)\.(\d+)`)
+		mockRepo.On("Tags", testutils.AnyContext).Return(versionToHash, nil)
+		mockRepo.On("URL").Return(url).Maybe()
+		for _, commit := range expectedDetailCommits {
 			mockRepo.On("Details", testutils.AnyContext, commit.Hash).Return(commit, nil).Once()
 		}
-	}
-
-	check := func(fromRev, toRev *revision.Revision, expect []*revision.Revision) {
 		actual, err := c.LogRevisions(t.Context(), fromRev, toRev)
 		require.NoError(t, err)
 		require.Equal(t, expect, actual)
 		mockRepo.AssertExpectations(t)
 	}
 
-	mockRepo.On("Tags", testutils.AnyContext).Return(versionToHash, nil)
-	mockRepo.On("URL").Return(url)
-
 	t.Run("A to D", func(t *testing.T) {
-		mockDetails(commitB, commitC, commitD)
-		check(revA, revD, []*revision.Revision{revD, revC, revB})
+		check(t, revA, revD, []*revision.Revision{revD, revC, revB}, commitB, commitC, commitD)
 	})
 	t.Run("B to D", func(t *testing.T) {
-		mockDetails(commitC, commitD)
-		check(revB, revD, []*revision.Revision{revD, revC})
+		check(t, revB, revD, []*revision.Revision{revD, revC}, commitC, commitD)
 	})
 	t.Run("B to C", func(t *testing.T) {
-		mockDetails(commitC)
-		check(revB, revC, []*revision.Revision{revC})
+		check(t, revB, revC, []*revision.Revision{revC}, commitC)
 	})
 	t.Run("from is not a release", func(t *testing.T) {
 		fromRev := &revision.Revision{
 			Id:        "someotherhash",
 			Timestamp: time.Unix(000000150, 0), // Between A and B
 		}
-		mockDetails(commitA, commitB, commitC, commitD)
-		check(fromRev, revD, []*revision.Revision{revD, revC, revB})
+		check(t, fromRev, revD, []*revision.Revision{revD, revC, revB}, commitA, commitB, commitC, commitD)
 	})
 	t.Run("from is older than all releases", func(t *testing.T) {
 		fromRev := &revision.Revision{
 			Id:        "someotherhash",
 			Timestamp: time.Unix(000000050, 0), // Before A
 		}
-		mockDetails(commitA, commitB, commitC, commitD)
-		check(fromRev, revD, []*revision.Revision{revD, revC, revB, revA})
+		check(t, fromRev, revD, []*revision.Revision{revD, revC, revB, revA}, commitA, commitB, commitC, commitD)
 	})
 	t.Run("to is not a release", func(t *testing.T) {
 		toRev := &revision.Revision{
 			Id:        "someotherhash",
 			Timestamp: time.Unix(000000350, 0), // Between C and D
 		}
-		mockDetails(commitB, commitC, commitD)
-		check(revA, toRev, []*revision.Revision{revC, revB})
+		check(t, revA, toRev, []*revision.Revision{revC, revB}, commitB, commitC, commitD)
 	})
 	t.Run("to is newer than all releases", func(t *testing.T) {
 		toRev := &revision.Revision{
 			Id:        "someotherhash",
 			Timestamp: time.Unix(000000450, 0), // After D
 		}
-		mockDetails(commitB, commitC, commitD)
-		check(revA, toRev, []*revision.Revision{revD, revC, revB})
+		check(t, revA, toRev, []*revision.Revision{revD, revC, revB}, commitB, commitC, commitD)
 	})
 	t.Run("neither are releases", func(t *testing.T) {
 		fromRev := &revision.Revision{
@@ -269,11 +259,10 @@ func TestGitSemVerChild_LogRevisions(t *testing.T) {
 			Id:        "toHash",
 			Timestamp: time.Unix(000000350, 0), // Between C and D.
 		}
-		mockDetails(commitA, commitB, commitC, commitD)
-		check(fromRev, toRev, []*revision.Revision{revC, revB})
+		check(t, fromRev, toRev, []*revision.Revision{revC, revB}, commitA, commitB, commitC, commitD)
 	})
 	t.Run("from is newer than to", func(t *testing.T) {
-		check(revC, revB, []*revision.Revision{})
+		check(t, revC, revB, []*revision.Revision{})
 	})
 	t.Run("from is newer than to and neither are releases", func(t *testing.T) {
 		fromRev := &revision.Revision{
@@ -284,8 +273,7 @@ func TestGitSemVerChild_LogRevisions(t *testing.T) {
 			Id:        "toHash",
 			Timestamp: time.Unix(000000150, 0), // Between A and B.
 		}
-		mockDetails(commitA, commitB, commitC, commitD)
-		check(fromRev, toRev, []*revision.Revision{})
+		check(t, fromRev, toRev, []*revision.Revision{}, commitA, commitB, commitC, commitD)
 	})
 }
 

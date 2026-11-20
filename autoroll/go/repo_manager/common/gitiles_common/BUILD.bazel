@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "gitiles_common",
@@ -9,10 +10,29 @@ go_library(
         "//autoroll/go/config",
         "//autoroll/go/repo_manager/common/version_file_common",
         "//autoroll/go/revision",
+        "//go/git",
         "//go/gitiles",
         "//go/skerr",
+        "//go/util",
         "//go/vcsinfo",
         "//go/vfs",
         "//go/vfs/gitiles",
+        "@com_github_hashicorp_golang_lru//:golang-lru",
+    ],
+)
+
+go_test(
+    name = "gitiles_common_test",
+    srcs = ["gitiles_common_test.go"],
+    embed = [":gitiles_common"],
+    deps = [
+        "//autoroll/go/config",
+        "//go/depot_tools/deps_parser",
+        "//go/git",
+        "//go/gitiles/mocks",
+        "//go/testutils",
+        "//go/vcsinfo",
+        "@com_github_hashicorp_golang_lru//:golang-lru",
+        "@com_github_stretchr_testify//require",
     ],
 )

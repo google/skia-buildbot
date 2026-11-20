@@ -9,14 +9,22 @@ import (
 	"context"
 	"fmt"
 
+	lru "github.com/hashicorp/golang-lru"
 	"go.skia.org/infra/autoroll/go/config"
 	"go.skia.org/infra/autoroll/go/repo_manager/common/version_file_common"
 	"go.skia.org/infra/autoroll/go/revision"
+	"go.skia.org/infra/go/git"
 	"go.skia.org/infra/go/gitiles"
 	"go.skia.org/infra/go/skerr"
+	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/go/vcsinfo"
 	"go.skia.org/infra/go/vfs"
 	gitiles_vfs "go.skia.org/infra/go/vfs/gitiles"
+)
+
+const (
+	// cacheSize is the maximum number of entries in each LRU cache.
+	cacheSize = 10000
 )
 
 // GitilesRepo provides helpers for dealing with repos which use Gitiles.
@@ -25,6 +33,8 @@ type GitilesRepo struct {
 	branch            string
 	defaultBugProject string
 	deps              []*config.VersionFileConfig
+	detailsCache      *lru.Cache
+	pinnedRevsCache   *lru.Cache
 }
 
 // NewGitilesRepo returns a GitilesRepo instance.
@@ -32,11 +42,21 @@ func NewGitilesRepo(ctx context.Context, c *config.GitilesConfig, repo gitiles.G
 	if err := c.Validate(); err != nil {
 		return nil, skerr.Wrap(err)
 	}
+	detailsCache, err := lru.New(cacheSize)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	pinnedRevsCache, err := lru.New(cacheSize)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
 	return &GitilesRepo{
 		GitilesRepo:       repo,
 		branch:            c.Branch,
 		deps:              c.Dependencies,
 		defaultBugProject: c.DefaultBugProject,
+		detailsCache:      detailsCache,
+		pinnedRevsCache:   pinnedRevsCache,
 	}, nil
 }
 
@@ -49,9 +69,21 @@ func (r *GitilesRepo) Branch() string {
 // revision ID, which may be a commit hash or fully-qualified ref name.
 func (r *GitilesRepo) GetRevision(ctx context.Context, id string) (*revision.Revision, error) {
 	// Load the details for this revision.
-	details, err := r.GitilesRepo.Details(ctx, id)
-	if err != nil {
-		return nil, skerr.Wrapf(err, "Failed to retrieve revision %q", id)
+	var details *vcsinfo.LongCommit
+	if git.IsFullCommitHash(id) {
+		if cached, ok := r.detailsCache.Get(id); ok {
+			details = cached.(*vcsinfo.LongCommit)
+		}
+	}
+	if details == nil {
+		var err error
+		details, err = r.GitilesRepo.Details(ctx, id)
+		if err != nil {
+			return nil, skerr.Wrapf(err, "Failed to retrieve revision %q", id)
+		}
+		if git.IsFullCommitHash(details.Hash) {
+			r.detailsCache.Add(details.Hash, details)
+		}
 	}
 	return r.getRevisionHelper(ctx, details)
 }
@@ -71,10 +103,22 @@ func (r *GitilesRepo) getRevisionHelper(ctx context.Context, details *vcsinfo.Lo
 // configured. Otherwise returns nil.
 func (r *GitilesRepo) GetPinnedRevs(ctx context.Context, commit string) (map[string]string, error) {
 	if len(r.deps) > 0 {
+		cacheable := git.IsFullCommitHash(commit)
+		if cacheable {
+			if cached, ok := r.pinnedRevsCache.Get(commit); ok {
+				return util.CopyStringMap(cached.(map[string]string)), nil
+			}
+		}
 		rv, _, err := version_file_common.GetPinnedRevs(ctx, r.deps, func(ctx context.Context, path string) (string, error) {
 			return r.GetFile(ctx, path, commit)
 		})
-		return rv, skerr.Wrap(err)
+		if err != nil {
+			return nil, skerr.Wrap(err)
+		}
+		if cacheable {
+			r.pinnedRevsCache.Add(commit, util.CopyStringMap(rv))
+		}
+		return rv, nil
 	}
 	return nil, nil
 }

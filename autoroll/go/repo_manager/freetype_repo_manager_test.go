@@ -128,16 +128,11 @@ func setupFreeType(t *testing.T) (context.Context, *config.FreeTypeRepoManagerCo
 }
 
 func TestFreeTypeRepoManagerUpdate(t *testing.T) {
-	ctx, cfg, rm, mockChild, parentGitiles, parentGerrit, urlmock, childCommits, cleanup := setupFreeType(t)
+	ctx, _, rm, mockChild, parentGitiles, parentGerrit, urlmock, childCommits, cleanup := setupFreeType(t)
 	defer cleanup()
 
 	// Mock requests for Update().
-	fileContents := map[string]string{
-		deps_parser.DepsFileName: fmt.Sprintf(`deps = {
-  "%s": "%s@%s",
-}`, ftChildPath, cfg.Child.Gitiles.RepoUrl, childCommits[0]),
-	}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.Parent.Gitiles, noCheckoutParentHead, fileContents)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
 	mockChild.MockGetCommit(ctx, git.MainBranch)
 	mockChild.MockLog(ctx, git.LogFromTo(childCommits[0], childCommits[len(childCommits)-1]))
 
@@ -163,7 +158,7 @@ func TestFreeTypeRepoManagerCreateNewRoll(t *testing.T) {
 		oldContent[path.Join(parent.FtIncludeDest, h)] = fmt.Sprintf(ftIncludeTmpl, "parent", idx, 0)
 	}
 
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.Parent.Gitiles, noCheckoutParentHead, oldContent)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
 	mockChild.MockGetCommit(ctx, git.MainBranch)
 	mockChild.MockLog(ctx, git.LogFromTo(childCommits[0], childCommits[len(childCommits)-1]))
 

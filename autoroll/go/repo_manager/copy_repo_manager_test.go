@@ -100,12 +100,8 @@ func TestCopyRepoManager(t *testing.T) {
 	rm, parentGitiles, parentGerrit, childGitiles := setupCopy(t)
 
 	// Mock requests for Update.
-	fileContents := map[string]string{
-		cfg.GetCopyParent().Gitiles.Dep.Primary.File[0].Path: noCheckoutLastRollRev + "\n",
-	}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetCopyParent().Gitiles, noCheckoutParentHead, fileContents)
-	child.MockGitiles_GetRevision(childGitiles, noCheckoutLastRollRev, noCheckoutLastRollRev, noCheckoutTipRev)
-	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, noCheckoutChildDepsContentsByHash)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
+	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, nil)
 
 	// Update.
 	lastRollRev, tipRev, notRolledRevs := updateAndAssert(t, rm, parentGitiles, parentGerrit, childGitiles)
@@ -125,9 +121,8 @@ func TestCopyRepoManagerCreateNewRoll_ChildContentsCopiedIntoParentFiles(t *test
 	oldContent := map[string]string{
 		pinPath: noCheckoutLastRollRev + "\n",
 	}
-	parent.MockGitilesFileForUpdate(parentGitiles, parentCfg.Gitiles, noCheckoutParentHead, oldContent)
-	child.MockGitiles_GetRevision(childGitiles, noCheckoutLastRollRev, noCheckoutLastRollRev, noCheckoutTipRev)
-	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, noCheckoutChildDepsContentsByHash)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
+	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, nil)
 
 	// Update.
 	lastRollRev, tipRev, notRolledRevs := updateAndAssert(t, rm, parentGitiles, parentGerrit, childGitiles)

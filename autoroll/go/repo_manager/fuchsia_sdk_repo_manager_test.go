@@ -136,7 +136,7 @@ func TestFuchsiaSDKRepoManager(t *testing.T) {
 		fuchsiaSDKVersionFilePathLinux: fuchsiaSDKRevBase + "\n",
 		fuchsiaSDKVersionFilePathMac:   "mac-base\n",
 	}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, oldContent)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
 	mockGetLatestSDK(urlmock, fuchsiaSDKRevBase, "mac-base")
 
 	// Update.
@@ -155,7 +155,7 @@ func TestFuchsiaSDKRepoManager(t *testing.T) {
 	require.Equal(t, 0, len(notRolledRevs))
 
 	// // There's a new version.
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, oldContent)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
 	mockGetLatestSDK(urlmock, fuchsiaSDKRevNext, "mac-next")
 	lastRollRev, tipRev, notRolledRevs = updateAndAssert(t, rm, parentGitiles, parentGerrit, urlmock)
 	require.Equal(t, fuchsiaSDKRevBase, lastRollRev.Id)

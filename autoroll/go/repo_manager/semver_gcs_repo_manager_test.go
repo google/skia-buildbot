@@ -223,7 +223,7 @@ func TestAFDORepoManager(t *testing.T) {
 	oldContent := map[string]string{
 		afdoVersionFilePath: afdoRevBase,
 	}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, oldContent)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
 	mockGSList(t, urlmock, afdoGsBucket, afdoGsPath, afdoGsPrefix, map[string]string{
 		afdoRevBase: afdoTimeBase,
 	})
@@ -252,7 +252,7 @@ func TestAFDORepoManager(t *testing.T) {
 	require.Equal(t, 0, len(notRolledRevs))
 
 	// There's a new version.
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, oldContent)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
 	mockGSList(t, urlmock, afdoGsBucket, afdoGsPath, afdoGsPrefix, map[string]string{
 		afdoRevBase: afdoTimeBase,
 		afdoRevNext: afdoTimeNext,
@@ -298,10 +298,11 @@ func TestAFDORepoManagerCurrentRevNotFound(t *testing.T) {
 	require.Equal(t, afdoRevNext, next.Id)
 
 	// We've rolled to a revision which is not in the GCS bucket.
+	const bogusParentHead = "1234567890123456789012345678901234567890"
 	fileContents := map[string]string{
 		afdoVersionFilePath: "BOGUS_REV",
 	}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, fileContents)
+	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), bogusParentHead, fileContents)
 	mockGSList(t, urlmock, afdoGsBucket, afdoGsPath, afdoGsPrefix, map[string]string{
 		afdoRevBase: afdoTimeBase,
 		afdoRevPrev: afdoTimePrev,
@@ -326,7 +327,7 @@ func TestAFDORepoManagerCurrentRevNotFound(t *testing.T) {
 	// Now try again, but don't mock the bogus rev in GCS. We should still
 	// come up with the same lastRollRev.Id, but the Revision will otherwise
 	// be empty.
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, fileContents)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, bogusParentHead)
 	mockGSList(t, urlmock, afdoGsBucket, afdoGsPath, afdoGsPrefix, map[string]string{
 		afdoRevBase: afdoTimeBase,
 		afdoRevPrev: afdoTimePrev,

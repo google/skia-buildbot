@@ -139,10 +139,8 @@ func TestNoCheckoutDEPSRepoManagerUpdate(t *testing.T) {
 	rm, parentGitiles, parentGerrit, childGitiles := setupNoCheckout(t, cfg)
 
 	// Mock requests for Update().
-	fileContents := map[string]string{deps_parser.DepsFileName: noCheckoutParentDepsContent}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, fileContents)
-	child.MockGitiles_GetRevision(childGitiles, noCheckoutLastRollRev, noCheckoutLastRollRev, noCheckoutTipRev)
-	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, noCheckoutChildDepsContentsByHash)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
+	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, nil)
 
 	// Update.
 	lastRollRev, tipRev, notRolledRevs := updateAndAssert(t, rm, parentGitiles, parentGerrit, childGitiles)
@@ -158,9 +156,8 @@ func testNoCheckoutDEPSRepoManagerCreateNewRoll(t *testing.T, cfg *config.Parent
 	oldContent := map[string]string{
 		deps_parser.DepsFileName: noCheckoutParentDepsContent,
 	}
-	parent.MockGitilesFileForUpdate(parentGitiles, cfg.GetGitilesParent(), noCheckoutParentHead, oldContent)
-	child.MockGitiles_GetRevision(childGitiles, noCheckoutLastRollRev, noCheckoutLastRollRev, noCheckoutTipRev)
-	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, noCheckoutChildDepsContentsByHash)
+	parent.MockGitilesFileForUpdateCached(parentGitiles, noCheckoutParentHead)
+	child.MockGitiles_Update(t, childGitiles, cfg.GetGitilesChild(), noCheckoutLastRollRev, noCheckoutTipRev, noCheckoutChildCommits, nil)
 
 	// Update.
 	lastRollRev, tipRev, notRolledRevs := updateAndAssert(t, rm, parentGitiles, parentGerrit, childGitiles)

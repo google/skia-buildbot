@@ -71,11 +71,18 @@ func MockGitiles_Update(t sktest.TestingT, childGitiles *gitiles_mocks.GitilesRe
 	MockGitiles_ConvertRevisions(childGitiles, notRolledHashes, tipRev)
 
 	childGitiles.On("LogFirstParent", testutils.AnyContext, lastRollRev, tipRev).Return(notRolledCommits, nil).Once()
-	if len(cfg.Gitiles.Dependencies) > 0 {
-		childGitiles.On("ReadFileAtRef", testutils.AnyContext, "DEPS", lastRollRev).Return([]byte(childDepsContentByHash[lastRollRev]), nil).Once()
-		childGitiles.On("ReadFileAtRef", testutils.AnyContext, "DEPS", tipRev).Return([]byte(childDepsContentByHash[tipRev]), nil).Once()
+	if len(cfg.Gitiles.Dependencies) > 0 && len(childDepsContentByHash) > 0 {
+		seen := map[string]bool{}
+		mockReadDeps := func(hash string) {
+			if !seen[hash] {
+				childGitiles.On("ReadFileAtRef", testutils.AnyContext, "DEPS", hash).Return([]byte(childDepsContentByHash[hash]), nil).Once()
+				seen[hash] = true
+			}
+		}
+		mockReadDeps(lastRollRev)
+		mockReadDeps(tipRev)
 		for _, hash := range notRolledHashes {
-			childGitiles.On("ReadFileAtRef", testutils.AnyContext, "DEPS", hash).Return([]byte(childDepsContentByHash[hash]), nil).Once()
+			mockReadDeps(hash)
 		}
 	}
 }
