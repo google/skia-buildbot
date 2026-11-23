@@ -355,3 +355,69 @@ func TestTruncateError(t *testing.T) {
 	// Calling truncateError again on an already-truncated error is a no-op.
 	require.Equal(t, got, truncateError(got))
 }
+
+func TestRequestCleanup(t *testing.T) {
+	ts := time.Unix(1715005596, 0)
+	ctx := context.WithValue(context.Background(), now.ContextKey, now.NowProvider(func() time.Time {
+		return ts
+	}))
+	const reason = "Safety throttled due to CL upload failures"
+
+	tests := []struct {
+		name          string
+		k8sCfg        *config.KubernetesConfig
+		expectCall    bool
+		mockReturnErr error
+		expectErr     string
+	}{
+		{
+			name:       "WithLocalCheckoutDisk",
+			k8sCfg:     &config.KubernetesConfig{Disk: "50Gi"},
+			expectCall: true,
+		},
+		{
+			name:          "WithLocalCheckoutDisk_Error",
+			k8sCfg:        &config.KubernetesConfig{Disk: "50Gi"},
+			expectCall:    true,
+			mockReturnErr: errors.New("firestore failure"),
+			expectErr:     "firestore failure",
+		},
+		{
+			name:       "WithoutLocalCheckoutDisk",
+			k8sCfg:     &config.KubernetesConfig{Disk: ""},
+			expectCall: false,
+		},
+		{
+			name:       "NilKubernetesConfig",
+			k8sCfg:     nil,
+			expectCall: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockCleanup := roller_cleanup_mocks.NewDB(t)
+			r := &AutoRoller{
+				cfg:     &config.Config{Kubernetes: tc.k8sCfg},
+				cleanup: mockCleanup,
+				roller:  "my-roller",
+			}
+			if tc.expectCall {
+				mockCleanup.On("RequestCleanup", ctx, &roller_cleanup.CleanupRequest{
+					RollerID:      "my-roller",
+					NeedsCleanup:  true,
+					User:          "my-roller",
+					Timestamp:     ts,
+					Justification: reason,
+				}).Return(tc.mockReturnErr).Once()
+			}
+
+			err := r.RequestCleanup(ctx, reason)
+			if tc.expectErr != "" {
+				require.ErrorContains(t, err, tc.expectErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

@@ -7,6 +7,7 @@ package state_machine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -227,6 +228,7 @@ type TestAutoRollerImpl struct {
 
 	createNewRollResult *TestRollCLImpl
 	createNewRollError  error
+	onUploadNewRoll     func()
 
 	failureThrottle *Throttler
 
@@ -241,6 +243,7 @@ type TestAutoRollerImpl struct {
 	getModeResult         modes.Mode
 	rolledPast            map[string]bool
 	safetyThrottle        *Throttler
+	uploadFailureThrottle *Throttler
 	successThrottle       *Throttler
 	dryRunSuccessThrottle *Throttler
 	updateError           error
@@ -255,7 +258,8 @@ type TestAutoRollerImpl struct {
 	maxRollCLsToSameRevision int
 	maxRollCQAttempts        int
 
-	requestedCleanup bool
+	requestedCleanup    bool
+	requestCleanupError error
 }
 
 // Return a TestAutoRollerImpl instance.
@@ -263,6 +267,8 @@ func NewTestAutoRollerImpl(t *testing.T, ctx context.Context, gcsClient gcs.GCSC
 	failureThrottle, err := NewThrottler(ctx, gcsClient, "", time.Duration(0), 0)
 	require.NoError(t, err)
 	safetyThrottle, err := NewThrottler(ctx, gcsClient, "", time.Duration(0), 0)
+	require.NoError(t, err)
+	uploadFailureThrottle, err := NewThrottler(ctx, gcsClient, "", time.Duration(0), 0)
 	require.NoError(t, err)
 	successThrottle, err := NewThrottler(ctx, gcsClient, "", time.Duration(0), 0)
 	require.NoError(t, err)
@@ -274,6 +280,7 @@ func NewTestAutoRollerImpl(t *testing.T, ctx context.Context, gcsClient gcs.GCSC
 		getModeResult:         modes.ModeRunning,
 		rolledPast:            map[string]bool{},
 		safetyThrottle:        safetyThrottle,
+		uploadFailureThrottle: uploadFailureThrottle,
 		successThrottle:       successThrottle,
 		dryRunSuccessThrottle: dryRunSuccessThrottle,
 		rollWindowOpen:        true,
@@ -282,6 +289,9 @@ func NewTestAutoRollerImpl(t *testing.T, ctx context.Context, gcsClient gcs.GCSC
 
 // See documentation for AutoRollerImpl.
 func (r *TestAutoRollerImpl) UploadNewRoll(ctx context.Context, from, to *revision.Revision, dryRun bool) (RollCLImpl, error) {
+	if r.onUploadNewRoll != nil {
+		r.onUploadNewRoll()
+	}
 	if r.createNewRollError != nil {
 		return nil, r.createNewRollError
 	}
@@ -405,6 +415,12 @@ func (r *TestAutoRollerImpl) SafetyThrottle() *Throttler {
 	return r.safetyThrottle
 }
 
+// Return a Throttler tracking consecutive CL upload failures within a time
+// period (reset on successful upload).
+func (r *TestAutoRollerImpl) UploadFailureThrottle() *Throttler {
+	return r.uploadFailureThrottle
+}
+
 // Return a Throttler indicating whether we have successfully rolled too
 // many times within a time period.
 func (r *TestAutoRollerImpl) SuccessThrottle() *Throttler {
@@ -430,6 +446,9 @@ func (r *TestAutoRollerImpl) GetConfig() *config.Config {
 }
 
 func (r *TestAutoRollerImpl) RequestCleanup(ctx context.Context, reason string) error {
+	if r.requestCleanupError != nil {
+		return r.requestCleanupError
+	}
 	r.requestedCleanup = true
 	return nil
 }
@@ -813,6 +832,9 @@ func testSafetyThrottle(t *testing.T, mode modes.Mode, attemptCount int64, perio
 	safetyThrottle, err := NewThrottler(ctx, gcsClient, "attempt_counter", period, attemptCount)
 	require.NoError(t, err)
 	r.safetyThrottle = safetyThrottle
+	uploadFailureThrottle, err := NewThrottler(ctx, gcsClient, "upload_failure_counter", period, attemptCount)
+	require.NoError(t, err)
+	r.uploadFailureThrottle = uploadFailureThrottle
 
 	// Upload a bunch of CLs, fail fast until we're throttled.
 	checkState(t, sm, S_NORMAL_IDLE)
@@ -845,9 +867,9 @@ func testSafetyThrottle(t *testing.T, mode modes.Mode, attemptCount int64, perio
 	}
 	checkNextState(t, sm, throttled)
 
-	// We should have requested a cleanup.  Note that in normal operation of
-	// the roller this will cause the process to exit on the next tick.
-	require.True(t, r.requestedCleanup)
+	// All CL uploads succeeded and only CQ failed, so cleanup should not be
+	// requested.
+	require.False(t, r.requestedCleanup)
 
 	// Make sure we stay throttled.
 	checkNextState(t, sm, throttled)
@@ -868,12 +890,248 @@ func testSafetyThrottle(t *testing.T, mode modes.Mode, attemptCount int64, perio
 	checkNextState(t, sm, idle)
 }
 
+func testSafetyThrottleUploadFailures(t *testing.T, mode modes.Mode, attemptCount int64, period time.Duration) {
+	ctx, sm, r, gcsClient, cleanup := setup(t)
+	defer cleanup()
+
+	safetyThrottle, err := NewThrottler(ctx, gcsClient, "attempt_counter", period, attemptCount)
+	require.NoError(t, err)
+	r.safetyThrottle = safetyThrottle
+	uploadFailureThrottle, err := NewThrottler(ctx, gcsClient, "upload_failure_counter", period, attemptCount)
+	require.NoError(t, err)
+	r.uploadFailureThrottle = uploadFailureThrottle
+
+	checkState(t, sm, S_NORMAL_IDLE)
+	r.SetMode(ctx, mode)
+	require.NoError(t, sm.NextTransition(ctx))
+	idle := S_NORMAL_IDLE
+	throttled := S_NORMAL_SAFETY_THROTTLED
+	if mode == modes.ModeDryRun {
+		idle = S_DRY_RUN_IDLE
+		throttled = S_DRY_RUN_SAFETY_THROTTLED
+	}
+	checkState(t, sm, idle)
+
+	r.SetNextRollRev("HEAD+1")
+	r.SetUploadNewRollResult(nil, errors.New("upload failed"))
+	for i := int64(0); i < attemptCount; i++ {
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload failed")
+		checkState(t, sm, idle)
+	}
+
+	// If RequestCleanup fails, the transition fails without resetting the
+	// failure count so a subsequent retry still requests cleanup.
+	r.requestCleanupError = errors.New("cleanup db error")
+	require.ErrorContains(t, sm.NextTransition(ctx), "cleanup db error")
+	checkState(t, sm, idle)
+	require.False(t, r.requestedCleanup)
+
+	r.requestCleanupError = nil
+	checkNextState(t, sm, throttled)
+	require.True(t, r.requestedCleanup)
+	require.False(t, r.uploadFailureThrottle.IsThrottled())
+
+	// Simulate all but one attempt timestamp still being in the sliding window
+	// (rather than advancing a mock clock): after unthrottling, a single upload
+	// failure re-throttles SafetyThrottle but should not request another cleanup
+	// until UploadFailureThrottle reaches its full threshold again.
+	r.requestedCleanup = false
+	safetyThrottle, err = NewThrottler(ctx, gcsClient, "attempt_counter_sliding", period, attemptCount)
+	require.NoError(t, err)
+	for i := int64(0); i < attemptCount-1; i++ {
+		require.NoError(t, safetyThrottle.Inc(ctx))
+	}
+	r.safetyThrottle = safetyThrottle
+	checkNextState(t, sm, idle)
+	require.ErrorContains(t, sm.NextTransition(ctx), "upload failed")
+	checkState(t, sm, idle)
+	checkNextState(t, sm, throttled)
+	require.False(t, r.requestedCleanup)
+}
+
 func TestSafetyThrottle(t *testing.T) {
 	testSafetyThrottle(t, modes.ModeRunning, 3, 30*time.Minute)
 }
 
 func TestSafetyThrottleDryRun(t *testing.T) {
 	testSafetyThrottle(t, modes.ModeDryRun, 3, 30*time.Minute)
+}
+
+func TestSafetyThrottleUploadFailures(t *testing.T) {
+	testSafetyThrottleUploadFailures(t, modes.ModeRunning, 3, 30*time.Minute)
+}
+
+func TestSafetyThrottleUploadFailuresDryRun(t *testing.T) {
+	testSafetyThrottleUploadFailures(t, modes.ModeDryRun, 3, 30*time.Minute)
+}
+
+func TestSafetyThrottleMixedUploadAndCQFailures(t *testing.T) {
+	t.Run("CQFailuresThenSingleUploadFailure", func(t *testing.T) {
+		ctx, sm, r, gcsClient, cleanup := setup(t)
+		defer cleanup()
+
+		safetyThrottle, err := NewThrottler(ctx, gcsClient, "attempt_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.safetyThrottle = safetyThrottle
+		uploadFailureThrottle, err := NewThrottler(ctx, gcsClient, "upload_failure_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.uploadFailureThrottle = uploadFailureThrottle
+
+		// Two successful uploads whose CQ fails quickly.
+		for i := 1; i <= 2; i++ {
+			r.SetNextRollRev(fmt.Sprintf("HEAD+%d", i))
+			checkNextState(t, sm, S_NORMAL_ACTIVE)
+			roll := r.GetActiveRoll().(*TestRollCLImpl)
+			r.SetNextRollRev(fmt.Sprintf("HEAD+%d", i+1))
+			roll.SetFailed()
+			checkNextState(t, sm, S_NORMAL_FAILURE)
+			checkNextState(t, sm, S_NORMAL_IDLE)
+		}
+
+		// Followed by a single upload failure that trips the safety throttle.
+		r.SetUploadNewRollResult(nil, errors.New("transient upload error"))
+		require.ErrorContains(t, sm.NextTransition(ctx), "transient upload error")
+		checkState(t, sm, S_NORMAL_IDLE)
+		checkNextState(t, sm, S_NORMAL_SAFETY_THROTTLED)
+		require.False(t, r.requestedCleanup)
+	})
+
+	t.Run("UploadFailureThenCQFailures", func(t *testing.T) {
+		ctx, sm, r, gcsClient, cleanup := setup(t)
+		defer cleanup()
+
+		safetyThrottle, err := NewThrottler(ctx, gcsClient, "attempt_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.safetyThrottle = safetyThrottle
+		uploadFailureThrottle, err := NewThrottler(ctx, gcsClient, "upload_failure_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.uploadFailureThrottle = uploadFailureThrottle
+
+		// One upload failure, followed by two successful uploads that fail CQ.
+		r.SetNextRollRev("HEAD+1")
+		r.SetUploadNewRollResult(nil, errors.New("transient upload error"))
+		require.ErrorContains(t, sm.NextTransition(ctx), "transient upload error")
+		checkState(t, sm, S_NORMAL_IDLE)
+		require.Equal(t, int64(1), r.uploadFailureThrottle.Get())
+
+		r.SetUploadNewRollResult(nil, nil)
+		for i := 1; i <= 2; i++ {
+			r.SetNextRollRev(fmt.Sprintf("HEAD+%d", i))
+			checkNextState(t, sm, S_NORMAL_ACTIVE)
+			require.Equal(t, int64(0), r.uploadFailureThrottle.Get())
+			roll := r.GetActiveRoll().(*TestRollCLImpl)
+			r.SetNextRollRev(fmt.Sprintf("HEAD+%d", i+1))
+			roll.SetFailed()
+			checkNextState(t, sm, S_NORMAL_FAILURE)
+			checkNextState(t, sm, S_NORMAL_IDLE)
+		}
+
+		checkNextState(t, sm, S_NORMAL_SAFETY_THROTTLED)
+		require.False(t, r.requestedCleanup)
+	})
+
+	t.Run("ResetOnSuccessPreventsCleanupOnNonConsecutiveFailures", func(t *testing.T) {
+		ctx, sm, r, gcsClient, cleanup := setup(t)
+		defer cleanup()
+
+		safetyThrottle, err := NewThrottler(ctx, gcsClient, "attempt_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.safetyThrottle = safetyThrottle
+		uploadFailureThrottle, err := NewThrottler(ctx, gcsClient, "upload_failure_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.uploadFailureThrottle = uploadFailureThrottle
+
+		// Two upload failures, then one successful upload (which must reset the
+		// failure counter) whose CQ fails.
+		r.SetNextRollRev("HEAD+1")
+		r.SetUploadNewRollResult(nil, errors.New("upload error"))
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload error")
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload error")
+		require.Equal(t, int64(2), r.uploadFailureThrottle.Get())
+
+		r.SetUploadNewRollResult(nil, nil)
+		checkNextState(t, sm, S_NORMAL_ACTIVE)
+		require.Equal(t, int64(0), r.uploadFailureThrottle.Get())
+		roll := r.GetActiveRoll().(*TestRollCLImpl)
+		r.SetNextRollRev("HEAD+2")
+		roll.SetFailed()
+		checkNextState(t, sm, S_NORMAL_FAILURE)
+		checkNextState(t, sm, S_NORMAL_IDLE)
+		checkNextState(t, sm, S_NORMAL_SAFETY_THROTTLED)
+		require.False(t, r.requestedCleanup)
+
+		// Simulate one attempt expiring from the safety throttle sliding window
+		// (2 remaining), then a third non-consecutive upload failure. Without
+		// the reset on success, UploadFailureThrottle would reach 3 and request
+		// cleanup here.
+		safetyThrottle, err = NewThrottler(ctx, gcsClient, "attempt_counter_sliding", 30*time.Minute, 3)
+		require.NoError(t, err)
+		require.NoError(t, safetyThrottle.Inc(ctx))
+		require.NoError(t, safetyThrottle.Inc(ctx))
+		r.safetyThrottle = safetyThrottle
+		checkNextState(t, sm, S_NORMAL_IDLE)
+
+		r.SetUploadNewRollResult(nil, errors.New("upload error"))
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload error")
+		require.Equal(t, int64(1), r.uploadFailureThrottle.Get())
+		checkNextState(t, sm, S_NORMAL_SAFETY_THROTTLED)
+		require.False(t, r.requestedCleanup)
+	})
+}
+
+func TestSafetyThrottleUploadFailuresPersistsAcrossReboot(t *testing.T) {
+	newInstance := func(ctx context.Context, gcsClient gcs.GCSClient) (*AutoRollStateMachine, *TestAutoRollerImpl) {
+		r := NewTestAutoRollerImpl(t, ctx, gcsClient)
+		r.SetCurrentRev("HEAD")
+		r.SetNextRollRev("HEAD+1")
+		var err error
+		r.safetyThrottle, err = NewThrottler(ctx, gcsClient, gcsPrefix+"/attempt_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		r.uploadFailureThrottle, err = NewThrottler(ctx, gcsClient, gcsPrefix+"/upload_failure_counter", 30*time.Minute, 3)
+		require.NoError(t, err)
+		n, err := notifier.New(ctx, "fake", "fake", "fake", nil, nil, nil, nil)
+		require.NoError(t, err)
+		sm, err := New(ctx, r, n, gcsClient, gcsPrefix)
+		require.NoError(t, err)
+		return sm, r
+	}
+
+	t.Run("MidStreakReboot", func(t *testing.T) {
+		ctx := context.Background()
+		gcsClient := mem_gcsclient.New("test-bucket")
+
+		sm, r := newInstance(ctx, gcsClient)
+		r.SetUploadNewRollResult(nil, errors.New("upload failed"))
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload failed")
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload failed")
+		checkState(t, sm, S_NORMAL_IDLE)
+
+		// Simulate reboot: reload throttlers and state machine from GCS.
+		sm, r = newInstance(ctx, gcsClient)
+		r.SetUploadNewRollResult(nil, errors.New("upload failed"))
+		require.ErrorContains(t, sm.NextTransition(ctx), "upload failed")
+		checkState(t, sm, S_NORMAL_IDLE)
+
+		// Simulate another reboot before entering S_NORMAL_SAFETY_THROTTLED.
+		sm, r = newInstance(ctx, gcsClient)
+		checkNextState(t, sm, S_NORMAL_SAFETY_THROTTLED)
+		require.True(t, r.requestedCleanup)
+	})
+
+	t.Run("NotIncrementedDuringSuccessfulUpload", func(t *testing.T) {
+		ctx := context.Background()
+		gcsClient := mem_gcsclient.New("test-bucket")
+
+		sm, r := newInstance(ctx, gcsClient)
+		uploadCalled := false
+		r.onUploadNewRoll = func() {
+			uploadCalled = true
+			require.Equal(t, int64(0), r.uploadFailureThrottle.Get())
+		}
+		checkNextState(t, sm, S_NORMAL_ACTIVE)
+		require.True(t, uploadCalled)
+		require.Equal(t, int64(0), r.uploadFailureThrottle.Get())
+	})
 }
 
 func TestPersistence(t *testing.T) {

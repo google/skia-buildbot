@@ -203,6 +203,10 @@ type AutoRollerImpl interface {
 	// many CLs within a time period.
 	SafetyThrottle() *Throttler
 
+	// Return a Throttler tracking consecutive CL upload failures within a time
+	// period (reset on successful upload).
+	UploadFailureThrottle() *Throttler
+
 	// Return a Throttler indicating whether we have successfully rolled too
 	// many times within a time period.
 	SuccessThrottle() *Throttler
@@ -245,6 +249,14 @@ func NewThrottler(ctx context.Context, gcsClient gcs.GCSClient, gcsPath string, 
 		rv.c = c
 	}
 	return rv, nil
+}
+
+// Get returns the current count of the Throttler.
+func (t *Throttler) Get() int64 {
+	if t.c == nil {
+		return 0
+	}
+	return t.c.Get()
 }
 
 // Inc increments the Throttler's counter.
@@ -323,12 +335,17 @@ func New(ctx context.Context, impl AutoRollerImpl, n *notifier.AutoRollNotifier,
 	b.F(F_UPDATE_REPOS, func(ctx context.Context) error {
 		return s.a.UpdateRepos(ctx)
 	})
-	b.F(F_UPLOAD_ROLL, func(ctx context.Context) error {
+	uploadRoll := func(ctx context.Context, dryRun bool) error {
 		if err := s.a.SafetyThrottle().Inc(ctx); err != nil {
 			return err
 		}
-		roll, err := s.a.UploadNewRoll(ctx, s.a.GetCurrentRev(), s.a.GetNextRollRev(), false)
+		roll, err := s.a.UploadNewRoll(ctx, s.a.GetCurrentRev(), s.a.GetNextRollRev(), dryRun)
 		if err != nil {
+			// Only count returned upload errors so the counter does not tick up
+			// during normal in-flight uploads.
+			if incErr := s.a.UploadFailureThrottle().Inc(ctx); incErr != nil {
+				sklog.Errorf("Failed to increment upload failure throttle: %s", incErr)
+			}
 			n.SendRollCreationFailed(ctx, err)
 			// We may have failed to upload the roll because of a
 			// broken change in the child. The transition from IDLE
@@ -342,30 +359,25 @@ func New(ctx context.Context, impl AutoRollerImpl, n *notifier.AutoRollNotifier,
 			}
 			return err
 		}
-		n.SendIssueUpdate(ctx, roll.IssueID(), roll.IssueURL(), fmt.Sprintf("The roller has uploaded a new roll attempt: %s", roll.IssueURL()))
+		if s.a.UploadFailureThrottle().Get() > 0 {
+			// Don't fail the transition if resetting fails; the CL has already
+			// been uploaded, and returning an error would cause a duplicate CL.
+			if err := s.a.UploadFailureThrottle().Reset(ctx); err != nil {
+				sklog.Errorf("Failed to reset upload failure throttle: %s", err)
+			}
+		}
+		msg := fmt.Sprintf("The roller has uploaded a new roll attempt: %s", roll.IssueURL())
+		if dryRun {
+			msg = fmt.Sprintf("The roller has uploaded a new dry run attempt: %s", roll.IssueURL())
+		}
+		n.SendIssueUpdate(ctx, roll.IssueID(), roll.IssueURL(), msg)
 		return nil
+	}
+	b.F(F_UPLOAD_ROLL, func(ctx context.Context) error {
+		return uploadRoll(ctx, false)
 	})
 	b.F(F_UPLOAD_DRY_RUN, func(ctx context.Context) error {
-		if err := s.a.SafetyThrottle().Inc(ctx); err != nil {
-			return err
-		}
-		roll, err := s.a.UploadNewRoll(ctx, s.a.GetCurrentRev(), s.a.GetNextRollRev(), true)
-		if err != nil {
-			n.SendRollCreationFailed(ctx, err)
-			// We may have failed to upload the roll because of a
-			// broken change in the child. The transition from
-			// DRY_RUN_IDLE to DRY_RUN_ACTIVE will fail, leaving us
-			// in the IDLE state. If we don't run UpdateRepos here,
-			// we will attempt to upload the exact same roll on the
-			// next tick, which will trap us in a failure loop even
-			// if the broken change is fixed or reverted.
-			if updateErr := s.a.UpdateRepos(ctx); updateErr != nil {
-				return skerr.Wrapf(err, "failed to upload a roll, and failed to UpdateRepos with: %s", updateErr)
-			}
-			return err
-		}
-		n.SendIssueUpdate(ctx, roll.IssueID(), roll.IssueURL(), fmt.Sprintf("The roller has uploaded a new dry run attempt: %s", roll.IssueURL()))
-		return nil
+		return uploadRoll(ctx, true)
 	})
 	f(F_UPDATE_ROLL, func(ctx context.Context, roll RollCLImpl) error {
 		if err := roll.Update(ctx); err != nil {
@@ -490,8 +502,15 @@ func New(ctx context.Context, impl AutoRollerImpl, n *notifier.AutoRollNotifier,
 	})
 	b.F(F_NOTIFY_SAFETY_THROTTLE, func(ctx context.Context) error {
 		n.SendSafetyThrottled(ctx, s.a.SafetyThrottle().ThrottledUntil())
-		if err := s.a.RequestCleanup(ctx, "Safety throttled due to CL upload failures"); err != nil {
-			return err
+		if s.a.UploadFailureThrottle().IsThrottled() {
+			if err := s.a.RequestCleanup(ctx, "Safety throttled due to CL upload failures"); err != nil {
+				return err
+			}
+			// RequestCleanup already succeeded; log reset failures rather than
+			// failing the state transition.
+			if err := s.a.UploadFailureThrottle().Reset(ctx); err != nil {
+				sklog.Errorf("Failed to reset upload failure throttle: %s", err)
+			}
 		}
 		return nil
 	})

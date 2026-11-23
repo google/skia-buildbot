@@ -114,6 +114,7 @@ type AutoRoller struct {
 	throttle              unthrottle.Throttle
 	timeWindow            *time_window.TimeWindow
 	tipRev                *revision.Revision
+	uploadFailureThrottle *state_machine.Throttler
 	workdir               string
 }
 
@@ -265,6 +266,12 @@ func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, 
 		return nil, skerr.Wrapf(err, "Failed to create safety throttler")
 	}
 	arb.safetyThrottle = safetyThrottle
+
+	uploadFailureThrottle, err := state_machine.NewThrottler(ctx, gcsClient, rollerName+"/upload_failure_counter", safetyThrottleDuration, int64(safetyThrottleCfg.AttemptCount))
+	if err != nil {
+		return nil, skerr.Wrapf(err, "Failed to create upload failure throttler")
+	}
+	arb.uploadFailureThrottle = uploadFailureThrottle
 
 	failureThrottle, err := state_machine.NewThrottler(ctx, gcsClient, rollerName+"/fail_counter", time.Hour, 1)
 	if err != nil {
@@ -431,7 +438,7 @@ func isSyncError(err error) bool {
 func (r *AutoRoller) Start(ctx context.Context, tickFrequency time.Duration) {
 	sklog.Infof("Starting autoroller.")
 	localCheckout := "false"
-	if r.cfg.Kubernetes != nil && r.cfg.Kubernetes.Disk != "" {
+	if r.hasLocalCheckout() {
 		localCheckout = "true"
 	}
 	tags := map[string]string{
@@ -540,6 +547,9 @@ func (r *AutoRoller) unthrottle(ctx context.Context) error {
 		return err
 	}
 	if err := r.safetyThrottle.Reset(ctx); err != nil {
+		return err
+	}
+	if err := r.uploadFailureThrottle.Reset(ctx); err != nil {
 		return err
 	}
 	if err := r.successThrottle.Reset(ctx); err != nil {
@@ -698,6 +708,12 @@ func (r *AutoRoller) GetRevisionsInRoll(ctx context.Context, roll state_machine.
 // attempted to upload too many CLs within a time period.
 func (r *AutoRoller) SafetyThrottle() *state_machine.Throttler {
 	return r.safetyThrottle
+}
+
+// UploadFailureThrottle returns a state_machine.Throttler tracking consecutive
+// CL upload failures within a time period (reset on successful upload).
+func (r *AutoRoller) UploadFailureThrottle() *state_machine.Throttler {
+	return r.uploadFailureThrottle
 }
 
 // SuccessThrottle returns a state_machine.Throttler indicating whether we have
@@ -1252,13 +1268,21 @@ func (r *AutoRoller) reportRevisionDetection(_ context.Context) {
 	}
 }
 
+func (r *AutoRoller) hasLocalCheckout() bool {
+	return r.cfg.GetKubernetes().GetDisk() != ""
+}
+
 // RequestCleanup implements state_machine.AutoRollerImpl.
 func (r *AutoRoller) RequestCleanup(ctx context.Context, reason string) error {
+	if !r.hasLocalCheckout() {
+		sklog.Infof("Skipping cleanup request (%q): roller has no local checkout disk.", reason)
+		return nil
+	}
 	return skerr.Wrap(r.cleanup.RequestCleanup(ctx, &roller_cleanup.CleanupRequest{
 		RollerID:      r.roller,
 		NeedsCleanup:  true,
 		User:          r.roller,
-		Timestamp:     time.Now(),
+		Timestamp:     now.Now(ctx),
 		Justification: reason,
 	}))
 }
