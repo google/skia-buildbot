@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -311,18 +312,19 @@ func TestBroadcastTasks_Cleanup(t *testing.T) {
 	var buf bytes.Buffer
 	bufWriter := bufio.NewWriter(&buf)
 	client := &clientStream{
-		db:               tc.server.cfg.TaskDb,
-		tCache:           tc.server.cfg.TCache,
-		window:           tc.server.cfg.Window,
-		w:                bufWriter,
-		ctx:              clientCtx,
-		branchRegex:      nil,
-		repoURL:          "https://repo.git",
-		wantsNewCommits:  false,
-		limit:            10,
-		displayedCommits: []*rpc.LongCommit{{Hash: "commit1", IsAncestorOf: []string{"main"}}},
-		taskFilter:       taskFilter_All,
-		activeTaskSpecs:  map[string]bool{},
+		db:                 tc.server.cfg.TaskDb,
+		tCache:             tc.server.cfg.TCache,
+		window:             tc.server.cfg.Window,
+		outOfWindowCommits: tc.server.outOfWindowCommits,
+		w:                  bufWriter,
+		ctx:                clientCtx,
+		branchRegex:        nil,
+		repoURL:            "https://repo.git",
+		wantsNewCommits:    false,
+		limit:              10,
+		displayedCommits:   []*rpc.LongCommit{{Hash: "commit1", IsAncestorOf: []string{"main"}}},
+		taskFilter:         taskFilter_All,
+		activeTaskSpecs:    map[string]bool{},
 	}
 
 	tc.server.register(client)
@@ -440,19 +442,20 @@ func TestCheckForNewCommits_BroadcastsToSubscribers(t *testing.T) {
 	var buf bytes.Buffer
 	bufWriter := bufio.NewWriter(&buf)
 	client := &clientStream{
-		db:               tc.server.cfg.TaskDb,
-		tCache:           tc.server.cfg.TCache,
-		window:           tc.server.cfg.Window,
-		w:                bufWriter,
-		ctx:              tc.ctx,
-		branchRegex:      nil,
-		repoURL:          "https://repo.git",
-		wantsNewCommits:  true,
-		limit:            10,
-		displayedCommits: []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
-		taskFilter:       taskFilter_All,
-		activeTaskSpecs:  map[string]bool{},
-		ch:               make(chan clientEvent),
+		db:                 tc.server.cfg.TaskDb,
+		tCache:             tc.server.cfg.TCache,
+		window:             tc.server.cfg.Window,
+		outOfWindowCommits: tc.server.outOfWindowCommits,
+		w:                  bufWriter,
+		ctx:                tc.ctx,
+		branchRegex:        nil,
+		repoURL:            "https://repo.git",
+		wantsNewCommits:    true,
+		limit:              10,
+		displayedCommits:   []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
+		taskFilter:         taskFilter_All,
+		activeTaskSpecs:    map[string]bool{},
+		ch:                 make(chan clientEvent),
 	}
 	tc.server.register(client)
 	go client.run()
@@ -527,7 +530,7 @@ func TestSendUpdate_RemovesOldCommits(t *testing.T) {
 	err := client.SendUpdate([]*rpc.LongCommit{
 		{Hash: "c5", IsAncestorOf: []string{"main"}},
 		{Hash: "c4", IsAncestorOf: []string{"main"}},
-	}, nil, "https://repo.git", nil, newRequestCache(), nil, nil, nil)
+	}, nil, "https://repo.git", nil, newSingleRequestCache(), nil, nil, nil)
 	require.NoError(t, err)
 
 	// Since limit is 3, c.displayedCommits should be exactly ["c5", "c4", "c3"]
@@ -596,19 +599,20 @@ func TestSendUpdate_CombinesCachedAndUncachedTasks(t *testing.T) {
 	var buf bytes.Buffer
 	bufWriter := bufio.NewWriter(&buf)
 	client := &clientStream{
-		db:              tc.server.cfg.TaskDb,
-		tCache:          tc.server.cfg.TCache,
-		window:          tc.server.cfg.Window,
-		w:               bufWriter,
-		ctx:             tc.ctx,
-		repoURL:         "https://repo.git",
-		limit:           10,
-		wantsNewCommits: true,
-		taskFilter:      taskFilter_All,
-		activeTaskSpecs: map[string]bool{},
+		db:                 tc.server.cfg.TaskDb,
+		tCache:             tc.server.cfg.TCache,
+		window:             tc.server.cfg.Window,
+		outOfWindowCommits: tc.server.outOfWindowCommits,
+		w:                  bufWriter,
+		ctx:                tc.ctx,
+		repoURL:            "https://repo.git",
+		limit:              10,
+		wantsNewCommits:    true,
+		taskFilter:         taskFilter_All,
+		activeTaskSpecs:    map[string]bool{},
 	}
 
-	err := client.SendUpdate(rpcCommits, branchHeads, "https://repo.git", nil, newRequestCache(), nil, nil, nil)
+	err := client.SendUpdate(rpcCommits, branchHeads, "https://repo.git", nil, newSingleRequestCache(), nil, nil, nil)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -747,7 +751,7 @@ func TestSendUpdate_OnlyTasksForDisplayedCommits(t *testing.T) {
 		},
 	}
 
-	err := client.SendUpdate(nil, nil, "https://repo.git", tasks, newRequestCache(), nil, nil, nil)
+	err := client.SendUpdate(nil, nil, "https://repo.git", tasks, newSingleRequestCache(), nil, nil, nil)
 	require.NoError(t, err)
 
 	// Read output and verify it is valid JSON and contains only the matching task
@@ -841,7 +845,7 @@ func TestSendUpdate_Filtering(t *testing.T) {
 			activeTaskSpecs: map[string]bool{},
 		}
 
-		err := client.SendUpdate(commits, branchHeads, "https://repo.git", nil, newRequestCache(), nil, ignoredCommits, ignoredTaskSpecs)
+		err := client.SendUpdate(commits, branchHeads, "https://repo.git", nil, newSingleRequestCache(), nil, ignoredCommits, ignoredTaskSpecs)
 		require.NoError(t, err)
 
 		output := buf.String()
@@ -959,7 +963,7 @@ func TestSendUpdate_SendsAllTasksForNewlyVisibleTaskSpecs(t *testing.T) {
 		TaskKey: types.TaskKey{Name: "task-dynamic", RepoState: types.RepoState{Repo: "https://repo.git", Revision: c0}},
 	}
 
-	err := client.SendUpdate(nil, nil, "https://repo.git", []*types.Task{taskUpdate}, newRequestCache(), nil, nil, nil)
+	err := client.SendUpdate(nil, nil, "https://repo.git", []*types.Task{taskUpdate}, newSingleRequestCache(), nil, nil, nil)
 	require.NoError(t, err)
 
 	resps := readSSEStream(t, &buf)
@@ -1023,7 +1027,7 @@ func TestSendUpdate_HideTaskSpecs(t *testing.T) {
 		TaskKey: types.TaskKey{Name: "task-dynamic", RepoState: types.RepoState{Repo: "https://repo.git", Revision: c0}},
 	}
 
-	err := client.SendUpdate(nil, nil, "https://repo.git", []*types.Task{taskUpdate}, newRequestCache(), nil, nil, nil)
+	err := client.SendUpdate(nil, nil, "https://repo.git", []*types.Task{taskUpdate}, newSingleRequestCache(), nil, nil, nil)
 	require.NoError(t, err)
 
 	resps := readSSEStream(t, &buf)
@@ -1036,8 +1040,8 @@ func TestSendUpdate_HideTaskSpecs(t *testing.T) {
 	require.Contains(t, resps[0].Update.HideTaskSpecs, "task-dynamic")
 }
 
-func TestRequestCache(t *testing.T) {
-	rc := newRequestCache()
+func TestSingleRequestCache(t *testing.T) {
+	rc := newSingleRequestCache()
 
 	commits1 := []*rpc.LongCommit{{Hash: "c1"}}
 	commits2 := []*rpc.LongCommit{{Hash: "c2"}}
@@ -1063,8 +1067,8 @@ func TestRequestCache(t *testing.T) {
 	require.Equal(t, "t2", tasks2[0].Id)
 }
 
-func TestRequestCache_Concurrent(t *testing.T) {
-	rc := newRequestCache()
+func TestSingleRequestCache_Concurrent(t *testing.T) {
+	rc := newSingleRequestCache()
 	commits := []*rpc.LongCommit{{Hash: "c1"}}
 
 	var wg sync.WaitGroup
@@ -1100,19 +1104,20 @@ func TestCheckForNewComments_BroadcastsToSubscribers(t *testing.T) {
 	var buf bytes.Buffer
 	bufWriter := bufio.NewWriter(&buf)
 	client := &clientStream{
-		db:               tc.server.cfg.TaskDb,
-		tCache:           tc.server.cfg.TCache,
-		window:           tc.server.cfg.Window,
-		w:                bufWriter,
-		ctx:              tc.ctx,
-		branchRegex:      nil,
-		repoURL:          "https://repo.git",
-		wantsNewCommits:  true,
-		limit:            10,
-		displayedCommits: []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
-		taskFilter:       taskFilter_All,
-		activeTaskSpecs:  map[string]bool{},
-		ch:               make(chan clientEvent),
+		db:                 tc.server.cfg.TaskDb,
+		tCache:             tc.server.cfg.TCache,
+		window:             tc.server.cfg.Window,
+		outOfWindowCommits: tc.server.outOfWindowCommits,
+		w:                  bufWriter,
+		ctx:                tc.ctx,
+		branchRegex:        nil,
+		repoURL:            "https://repo.git",
+		wantsNewCommits:    true,
+		limit:              10,
+		displayedCommits:   []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
+		taskFilter:         taskFilter_All,
+		activeTaskSpecs:    map[string]bool{},
+		ch:                 make(chan clientEvent),
 	}
 	tc.server.register(client)
 	go client.run()
@@ -1176,15 +1181,16 @@ func TestCheckForNewComments_CreateUpdateDelete(t *testing.T) {
 	var buf bytes.Buffer
 	bufWriter := bufio.NewWriter(&buf)
 	client := &clientStream{
-		db:              tc.server.cfg.TaskDb,
-		tCache:          tc.server.cfg.TCache,
-		window:          tc.server.cfg.Window,
-		w:               bufWriter,
-		ctx:             tc.ctx,
-		branchRegex:     nil,
-		repoURL:         "https://repo.git",
-		wantsNewCommits: true,
-		limit:           10,
+		db:                 tc.server.cfg.TaskDb,
+		tCache:             tc.server.cfg.TCache,
+		window:             tc.server.cfg.Window,
+		outOfWindowCommits: tc.server.outOfWindowCommits,
+		w:                  bufWriter,
+		ctx:                tc.ctx,
+		branchRegex:        nil,
+		repoURL:            "https://repo.git",
+		wantsNewCommits:    true,
+		limit:              10,
 		displayedCommits: []*rpc.LongCommit{
 			{Hash: c1, IsAncestorOf: []string{"main"}},
 			{Hash: c0, IsAncestorOf: []string{"main"}},
@@ -1410,4 +1416,582 @@ func TestConcurrentHandlerAndBroadcasts_NoDeadlock(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("deadlock detected between Handler and checkForNewComments")
 	}
+}
+
+func TestSendUpdate_ShortCircuitCommitOnly(t *testing.T) {
+	c0 := "commit0"
+	c1 := "commit1"
+
+	t.Run("wantsNewCommits is false", func(t *testing.T) {
+		mockDB := &db_mocks.RemoteDB{}
+		mockCache := &cache_mocks.TaskCache{}
+		mockWindow := &window_mocks.Window{}
+
+		oowCache, err := newOutOfWindowCommitsCache(10)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		client := &clientStream{
+			db:                 mockDB,
+			tCache:             mockCache,
+			window:             mockWindow,
+			outOfWindowCommits: oowCache,
+			w:                  bufio.NewWriter(&buf),
+			ctx:                context.Background(),
+			repoURL:            "https://repo.git",
+			wantsNewCommits:    false,
+			limit:              10,
+			displayedCommits:   []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
+			taskFilter:         taskFilter_All,
+			activeTaskSpecs:    map[string]bool{},
+		}
+
+		err = client.SendUpdate(
+			[]*rpc.LongCommit{{Hash: c1, IsAncestorOf: []string{"main"}}},
+			[]*git.Branch{{Name: "main", Head: c1}},
+			"https://repo.git",
+			nil,
+			newSingleRequestCache(),
+			nil,
+			nil,
+			nil,
+		)
+		require.NoError(t, err)
+		require.Empty(t, buf.String())
+		require.Len(t, client.displayedCommits, 1)
+		require.Equal(t, c0, client.displayedCommits[0].Hash)
+		mockWindow.AssertNotCalled(t, "TestCommitHash", mock.Anything, mock.Anything)
+		mockCache.AssertNotCalled(t, "GetTasksForCommits", mock.Anything, mock.Anything)
+		mockDB.AssertNotCalled(t, "SearchTasks", mock.Anything, mock.Anything)
+	})
+
+	t.Run("no commits match branch filter", func(t *testing.T) {
+		mockDB := &db_mocks.RemoteDB{}
+		mockCache := &cache_mocks.TaskCache{}
+		mockWindow := &window_mocks.Window{}
+
+		oowCache, err := newOutOfWindowCommitsCache(10)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		client := &clientStream{
+			db:                 mockDB,
+			tCache:             mockCache,
+			window:             mockWindow,
+			outOfWindowCommits: oowCache,
+			w:                  bufio.NewWriter(&buf),
+			ctx:                context.Background(),
+			branchRegex:        regexp.MustCompile("^main$"),
+			repoURL:            "https://repo.git",
+			wantsNewCommits:    true,
+			limit:              10,
+			displayedCommits:   []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
+			taskFilter:         taskFilter_All,
+			activeTaskSpecs:    map[string]bool{},
+		}
+
+		err = client.SendUpdate(
+			[]*rpc.LongCommit{{Hash: c1, IsAncestorOf: []string{"feature"}}},
+			[]*git.Branch{{Name: "main", Head: c0}, {Name: "feature", Head: c1}},
+			"https://repo.git",
+			nil,
+			newSingleRequestCache(),
+			nil,
+			nil,
+			nil,
+		)
+		require.NoError(t, err)
+		require.Empty(t, buf.String())
+		require.Len(t, client.displayedCommits, 1)
+		require.Equal(t, c0, client.displayedCommits[0].Hash)
+		mockWindow.AssertNotCalled(t, "TestCommitHash", mock.Anything, mock.Anything)
+		mockCache.AssertNotCalled(t, "GetTasksForCommits", mock.Anything, mock.Anything)
+		mockDB.AssertNotCalled(t, "SearchTasks", mock.Anything, mock.Anything)
+	})
+}
+
+func TestSendUpdate_ShortCircuitTaskOnly(t *testing.T) {
+	c0 := "commit0"
+	c1 := "commit1"
+	c2 := "commit2"
+
+	t.Run("irrelevant tasks do not query tasks or emit events", func(t *testing.T) {
+		mockDB := &db_mocks.RemoteDB{}
+		mockCache := &cache_mocks.TaskCache{}
+		mockWindow := &window_mocks.Window{}
+
+		oowCache, err := newOutOfWindowCommitsCache(10)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		client := &clientStream{
+			db:                 mockDB,
+			tCache:             mockCache,
+			window:             mockWindow,
+			outOfWindowCommits: oowCache,
+			w:                  bufio.NewWriter(&buf),
+			ctx:                context.Background(),
+			repoURL:            "https://repo.git",
+			wantsNewCommits:    false,
+			limit:              10,
+			displayedCommits:   []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
+			taskFilter:         taskFilter_Failures,
+			activeTaskSpecs:    map[string]bool{},
+		}
+
+		irrelevantTasks := []*types.Task{
+			{
+				Id:      "t-other-commit",
+				Commits: []string{c2, c1},
+				Status:  types.TASK_STATUS_FAILURE,
+				TaskKey: types.TaskKey{
+					Name: "spec-a",
+					RepoState: types.RepoState{
+						Repo:     "https://repo.git",
+						Revision: c2,
+					},
+				},
+			},
+			{
+				Id:      "t-other-repo",
+				Commits: []string{c0},
+				Status:  types.TASK_STATUS_FAILURE,
+				TaskKey: types.TaskKey{
+					Name: "spec-b",
+					RepoState: types.RepoState{
+						Repo:     "https://other-repo.git",
+						Revision: c0,
+					},
+				},
+			},
+		}
+
+		err = client.SendUpdate(nil, nil, "https://repo.git", irrelevantTasks, newSingleRequestCache(), nil, nil, nil)
+		require.NoError(t, err)
+		require.Empty(t, buf.String())
+		mockWindow.AssertNotCalled(t, "TestCommitHash", mock.Anything, mock.Anything)
+		mockCache.AssertNotCalled(t, "GetTasksForCommits", mock.Anything, mock.Anything)
+		mockDB.AssertNotCalled(t, "SearchTasks", mock.Anything, mock.Anything)
+	})
+
+	t.Run("task matching via blamelist Commits is not short-circuited", func(t *testing.T) {
+		mockDB := &db_mocks.RemoteDB{}
+		mockCache := &cache_mocks.TaskCache{}
+		mockWindow := &window_mocks.Window{}
+
+		blamelistTask := &types.Task{
+			Id:      "t-blamelist",
+			Commits: []string{c1, c0},
+			Status:  types.TASK_STATUS_FAILURE,
+			TaskKey: types.TaskKey{
+				Name: "spec-a",
+				RepoState: types.RepoState{
+					Repo:     "https://repo.git",
+					Revision: c1,
+				},
+			},
+		}
+
+		mockWindow.On("TestCommitHash", "https://repo.git", c0).Return(true, nil).Once()
+		mockCache.On("GetTasksForCommits", "https://repo.git", []string{c0}).Return(map[string]map[string]*types.Task{
+			c0: {"spec-a": blamelistTask},
+		}, nil).Once()
+
+		oowCache, err := newOutOfWindowCommitsCache(10)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		client := &clientStream{
+			db:                 mockDB,
+			tCache:             mockCache,
+			window:             mockWindow,
+			outOfWindowCommits: oowCache,
+			w:                  bufio.NewWriter(&buf),
+			ctx:                context.Background(),
+			repoURL:            "https://repo.git",
+			wantsNewCommits:    false,
+			limit:              10,
+			displayedCommits:   []*rpc.LongCommit{{Hash: c0, IsAncestorOf: []string{"main"}}},
+			taskFilter:         taskFilter_Failures,
+			activeTaskSpecs:    map[string]bool{},
+		}
+
+		err = client.SendUpdate(nil, nil, "https://repo.git", []*types.Task{blamelistTask}, newSingleRequestCache(), nil, nil, nil)
+		require.NoError(t, err)
+
+		resps := readSSEStream(t, &buf)
+		require.Len(t, resps, 1)
+		require.Len(t, resps[0].Update.Tasks, 1)
+		require.Equal(t, "t-blamelist", resps[0].Update.Tasks[0].Id)
+		mockWindow.AssertExpectations(t)
+		mockCache.AssertExpectations(t)
+	})
+
+	t.Run("scrolled-off commit short-circuits subsequent tasks", func(t *testing.T) {
+		mockDB := &db_mocks.RemoteDB{}
+		mockCache := &cache_mocks.TaskCache{}
+		mockWindow := &window_mocks.Window{}
+
+		mockWindow.On("TestCommitHash", "https://repo.git", c2).Return(true, nil).Once()
+		mockWindow.On("TestCommitHash", "https://repo.git", c1).Return(true, nil).Once()
+		mockCache.On("GetTasksForCommits", "https://repo.git", []string{c2, c1}).Return(map[string]map[string]*types.Task{}, nil).Once()
+
+		oowCache, err := newOutOfWindowCommitsCache(10)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		client := &clientStream{
+			db:                 mockDB,
+			tCache:             mockCache,
+			window:             mockWindow,
+			outOfWindowCommits: oowCache,
+			w:                  bufio.NewWriter(&buf),
+			ctx:                context.Background(),
+			repoURL:            "https://repo.git",
+			wantsNewCommits:    true,
+			limit:              2,
+			displayedCommits: []*rpc.LongCommit{
+				{Hash: c1, IsAncestorOf: []string{"main"}},
+				{Hash: c0, IsAncestorOf: []string{"main"}},
+			},
+			taskFilter:      taskFilter_All,
+			activeTaskSpecs: map[string]bool{},
+		}
+
+		// Land c2, scrolling c0 off the page.
+		err = client.SendUpdate(
+			[]*rpc.LongCommit{{Hash: c2, IsAncestorOf: []string{"main"}}},
+			[]*git.Branch{{Name: "main", Head: c2}},
+			"https://repo.git",
+			nil,
+			newSingleRequestCache(),
+			nil,
+			nil,
+			nil,
+		)
+		require.NoError(t, err)
+		buf.Reset()
+
+		// Now a task update for scrolled-off c0 must short-circuit with no additional queries.
+		err = client.SendUpdate(nil, nil, "https://repo.git", []*types.Task{
+			{
+				Id:      "t-old",
+				Commits: []string{c0},
+				Status:  types.TASK_STATUS_FAILURE,
+				TaskKey: types.TaskKey{
+					Name:      "spec-a",
+					RepoState: types.RepoState{Repo: "https://repo.git", Revision: c0},
+				},
+			},
+		}, newSingleRequestCache(), nil, nil, nil)
+		require.NoError(t, err)
+		require.Empty(t, buf.String())
+		mockWindow.AssertExpectations(t)
+		mockCache.AssertExpectations(t)
+		mockDB.AssertNotCalled(t, "SearchTasks", mock.Anything, mock.Anything)
+	})
+}
+
+func TestOutOfWindowCommitsCache_ReusedAcrossReconnectsAndComments(t *testing.T) {
+	tc := setupTestServer(t)
+	c0 := "commit0"
+	c1 := "commit1"
+
+	tc.memRepo.Commits[c1] = makeMemCommit(c1, "me@google.com", "c1", time.Now().Add(-5*time.Minute), c0)
+	tc.memRepo.BranchList = []*git.Branch{{Name: "main", Head: c1}}
+	require.NoError(t, tc.repo.Update(tc.ctx))
+
+	// c0 is out-of-window, c1 is in-window.
+	tc.mockWindow.On("TestCommitHash", "https://repo.git", c0).Return(false, nil)
+	tc.mockWindow.On("TestCommitHash", "https://repo.git", c1).Return(true, nil)
+	tc.mockCache.On("AddTasks", mock.Anything)
+
+	outOfWindowTask := &types.Task{
+		Id:      "t-oow",
+		Commits: []string{c0},
+		Status:  types.TASK_STATUS_FAILURE,
+		TaskKey: types.TaskKey{
+			Name:      "spec-oow",
+			RepoState: types.RepoState{Repo: "https://repo.git", Revision: c0},
+		},
+	}
+	// SearchTasks must be called only once across initial connect, broadcasts,
+	// comment updates, and client reconnects.
+	tc.mockDB.On("SearchTasks", mock.Anything, mock.MatchedBy(func(p *db.TaskSearchParams) bool {
+		return p.Repo != nil && *p.Repo == "https://repo.git" && p.BlamelistContains != nil && *p.BlamelistContains == c0
+	})).Return([]*types.Task{outOfWindowTask}, nil).Once()
+
+	// 1. Connect a cursor client viewing out-of-window c0.
+	clientCtx1, clientCancel1 := context.WithCancel(tc.ctx)
+	r1 := httptest.NewRequest("GET", fmt.Sprintf("/sse?cursor=%s&taskFilter=Failures", c1), nil).WithContext(clientCtx1)
+	w1 := httptest.NewRecorder()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tc.server.Handler(w1, r1)
+	}()
+
+	// Wait until client 1 is registered and has sent its initial update.
+	require.Eventually(t, func() bool {
+		tc.server.mtx.Lock()
+		defer tc.server.mtx.Unlock()
+		return len(tc.server.clients) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// 2. Broadcast an irrelevant task for in-window c1.
+	tc.server.broadcastTasks([]*types.Task{
+		{
+			Id:      "t-head",
+			Commits: []string{c1},
+			Status:  types.TASK_STATUS_SUCCESS,
+			TaskKey: types.TaskKey{
+				Name:      "spec-head",
+				RepoState: types.RepoState{Repo: "https://repo.git", Revision: c1},
+			},
+		},
+	})
+
+	// 3. Broadcast a new comment (which triggers SendUpdate on all clients,
+	// hitting the out-of-window cache instead of Firestore).
+	tc.comments = []*types.RepoComments{
+		{
+			Repo: "https://repo.git",
+			CommitComments: map[string][]*types.CommitComment{
+				c0: {
+					{
+						Repo:      "https://repo.git",
+						Revision:  c0,
+						Timestamp: time.Now().UTC(),
+						User:      "user@google.com",
+						Message:   "investigating",
+					},
+				},
+			},
+		},
+	}
+	tc.server.checkForNewComments(tc.ctx)
+
+	clientCancel1()
+	wg.Wait()
+
+	// Verify client 1 received initial update + comment update (no empty event from irrelevant task).
+	gz1, err := gzip.NewReader(w1.Body)
+	require.NoError(t, err)
+	defer gz1.Close()
+	var buf1 bytes.Buffer
+	_, err = io.Copy(&buf1, gz1)
+	require.NoError(t, err)
+	resps1 := readSSEStream(t, &buf1)
+	require.Len(t, resps1, 2)
+	require.Len(t, resps1[0].Update.Tasks, 1)
+	require.Equal(t, "t-oow", resps1[0].Update.Tasks[0].Id)
+	require.Len(t, resps1[1].Update.Comments, 1)
+
+	// 4. Reconnect with the same cursor (simulating EventSource 600s reconnect).
+	// Must reuse the cached out-of-window tasks with zero additional SearchTasks calls.
+	clientCtx2, clientCancel2 := context.WithCancel(tc.ctx)
+	clientCancel2()
+	r2 := httptest.NewRequest("GET", fmt.Sprintf("/sse?cursor=%s&taskFilter=Failures", c1), nil).WithContext(clientCtx2)
+	w2 := httptest.NewRecorder()
+	tc.server.Handler(w2, r2)
+
+	gz2, err := gzip.NewReader(w2.Body)
+	require.NoError(t, err)
+	defer gz2.Close()
+	var buf2 bytes.Buffer
+	_, err = io.Copy(&buf2, gz2)
+	require.NoError(t, err)
+	resps2 := readSSEStream(t, &buf2)
+	require.Len(t, resps2, 1)
+	require.Len(t, resps2[0].Update.Tasks, 1)
+	require.Equal(t, "t-oow", resps2[0].Update.Tasks[0].Id)
+
+	tc.mockDB.AssertExpectations(t)
+}
+
+func TestOutOfWindowCommitsCache_InvalidatedOnBroadcastTasks(t *testing.T) {
+	tc := setupTestServer(t)
+	c0 := "commit0"
+	repoURL := "https://repo.git"
+	now := time.Now().UTC()
+
+	tc.mockWindow.On("TestCommitHash", repoURL, c0).Return(false, nil)
+	tc.mockCache.On("AddTasks", mock.Anything)
+
+	initialTask := &types.Task{
+		Id:      "t1",
+		Commits: []string{c0},
+		Status:  types.TASK_STATUS_RUNNING,
+		TaskKey: types.TaskKey{Name: "spec-a", RepoState: types.RepoState{Repo: repoURL, Revision: c0}},
+	}
+	updatedTask := initialTask.Copy()
+	updatedTask.Status = types.TASK_STATUS_FAILURE
+
+	tc.mockDB.On("SearchTasks", mock.Anything, mock.Anything).Return([]*types.Task{initialTask}, nil).Once()
+	tc.mockDB.On("SearchTasks", mock.Anything, mock.Anything).Return([]*types.Task{updatedTask}, nil).Once()
+
+	var buf bytes.Buffer
+	client := &clientStream{
+		db:                 tc.server.cfg.TaskDb,
+		tCache:             tc.server.cfg.TCache,
+		window:             tc.server.cfg.Window,
+		outOfWindowCommits: tc.server.outOfWindowCommits,
+		w:                  bufio.NewWriter(&buf),
+		ctx:                tc.ctx,
+		repoURL:            repoURL,
+		wantsNewCommits:    false,
+		limit:              10,
+		displayedCommits:   []*rpc.LongCommit{{Hash: c0, Timestamp: timestamppb.New(now.Add(-time.Hour)), IsAncestorOf: []string{"main"}}},
+		taskFilter:         taskFilter_Failures,
+		activeTaskSpecs:    map[string]bool{},
+		ch:                 make(chan clientEvent),
+	}
+	tc.server.register(client)
+	go client.run()
+
+	// Prime the cache via initial task query.
+	tasks, err := getTasksForCommits(tc.ctx, tc.mockWindow, tc.mockCache, tc.mockDB, tc.server.outOfWindowCommits, repoURL, client.displayedCommits)
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	require.Equal(t, types.TASK_STATUS_RUNNING, tasks[0].Status)
+
+	// Broadcast updated status for t1; c0 is invalidated, re-fetched, and sent
+	// to the Failures-filtered client.
+	tc.server.broadcastTasks([]*types.Task{updatedTask})
+
+	resps := readSSEStream(t, &buf)
+	require.Len(t, resps, 1)
+	require.Len(t, resps[0].Update.Tasks, 1)
+	require.Equal(t, string(types.TASK_STATUS_FAILURE), resps[0].Update.Tasks[0].Status)
+
+	// Subsequent lookup hits the re-cached FAILURE snapshot with no extra DB call.
+	tasks, err = getTasksForCommits(tc.ctx, tc.mockWindow, tc.mockCache, tc.mockDB, tc.server.outOfWindowCommits, repoURL, client.displayedCommits)
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	require.Equal(t, types.TASK_STATUS_FAILURE, tasks[0].Status)
+
+	tc.mockDB.AssertExpectations(t)
+}
+
+func TestOutOfWindowCommitsCache_LRUEvictionAndErrors(t *testing.T) {
+	repoURL := "https://repo.git"
+
+	cache, err := newOutOfWindowCommitsCache(2)
+	require.NoError(t, err)
+
+	makeTask := func(id, hash string) []*types.Task {
+		return []*types.Task{
+			{
+				Id:      id,
+				Commits: []string{hash},
+				Status:  types.TASK_STATUS_SUCCESS,
+				TaskKey: types.TaskKey{Name: "spec", RepoState: types.RepoState{Repo: repoURL, Revision: hash}},
+			},
+		}
+	}
+
+	// Errors are not cached.
+	_, err = cache.GetOrFetch(repoURL, "c0", func() ([]*types.Task, error) {
+		return nil, errors.New("transient error")
+	})
+	require.Error(t, err)
+
+	// Populate c0 (empty result is cached) and c1.
+	fetches := map[string]int{}
+	fetch := func(hash string, tasks []*types.Task) func() ([]*types.Task, error) {
+		return func() ([]*types.Task, error) {
+			fetches[hash]++
+			return tasks, nil
+		}
+	}
+
+	got, err := cache.GetOrFetch(repoURL, "c0", fetch("c0", nil))
+	require.NoError(t, err)
+	require.Empty(t, got)
+	got, err = cache.GetOrFetch(repoURL, "c0", fetch("c0", makeTask("unexpected", "c0")))
+	require.NoError(t, err)
+	require.Empty(t, got)
+	require.Equal(t, 1, fetches["c0"])
+
+	_, err = cache.GetOrFetch(repoURL, "c1", fetch("c1", makeTask("t1", "c1")))
+	require.NoError(t, err)
+	require.Equal(t, 1, fetches["c1"])
+
+	// Touch c0 so c1 becomes the least recently used entry.
+	_, err = cache.GetOrFetch(repoURL, "c0", fetch("c0", nil))
+	require.NoError(t, err)
+
+	// Inserting c2 evicts c1.
+	_, err = cache.GetOrFetch(repoURL, "c2", fetch("c2", makeTask("t2", "c2")))
+	require.NoError(t, err)
+
+	// c0 and c2 are still cached; c1 must re-fetch.
+	_, err = cache.GetOrFetch(repoURL, "c0", fetch("c0", nil))
+	require.NoError(t, err)
+	require.Equal(t, 1, fetches["c0"])
+	_, err = cache.GetOrFetch(repoURL, "c2", fetch("c2", makeTask("t2", "c2")))
+	require.NoError(t, err)
+	require.Equal(t, 1, fetches["c2"])
+	_, err = cache.GetOrFetch(repoURL, "c1", fetch("c1", makeTask("t1", "c1")))
+	require.NoError(t, err)
+	require.Equal(t, 2, fetches["c1"])
+
+	// Tryjob tasks do not invalidate cached commits, while post-submit tasks do.
+	cache.InvalidateTasks([]*types.Task{
+		{
+			Id:      "tryjob",
+			Commits: []string{"c1"},
+			TaskKey: types.TaskKey{
+				Name:      "spec",
+				RepoState: types.RepoState{Repo: repoURL, Revision: "c1", Patch: types.Patch{Issue: "123", Patchset: "1", Server: "https://gerrit"}},
+			},
+		},
+	})
+	_, err = cache.GetOrFetch(repoURL, "c1", fetch("c1", makeTask("t1", "c1")))
+	require.NoError(t, err)
+	require.Equal(t, 2, fetches["c1"])
+
+	cache.InvalidateTasks(makeTask("t1-updated", "c1"))
+	_, err = cache.GetOrFetch(repoURL, "c1", fetch("c1", makeTask("t1-updated", "c1")))
+	require.NoError(t, err)
+	require.Equal(t, 3, fetches["c1"])
+}
+
+func TestOutOfWindowCommitsCache_InFlightInvalidationDiscardsStaleResult(t *testing.T) {
+	repoURL := "https://repo.git"
+	cache, err := newOutOfWindowCommitsCache(10)
+	require.NoError(t, err)
+
+	staleTask := &types.Task{
+		Id:      "t1",
+		Commits: []string{"c0"},
+		Status:  types.TASK_STATUS_RUNNING,
+		TaskKey: types.TaskKey{Name: "spec", RepoState: types.RepoState{Repo: repoURL, Revision: "c0"}},
+	}
+	freshTask := staleTask.Copy()
+	freshTask.Status = types.TASK_STATUS_SUCCESS
+
+	// Invalidate c0 while the initial fetch is still running.
+	got, err := cache.GetOrFetch(repoURL, "c0", func() ([]*types.Task, error) {
+		cache.InvalidateTasks([]*types.Task{freshTask})
+		return []*types.Task{staleTask}, nil
+	})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, types.TASK_STATUS_RUNNING, got[0].Status)
+	require.Equal(t, 0, cache.totalTasks)
+
+	// Because c0 was invalidated mid-fetch, the stale snapshot was not cached
+	// and the next lookup fetches fresh data.
+	refetched := false
+	got, err = cache.GetOrFetch(repoURL, "c0", func() ([]*types.Task, error) {
+		refetched = true
+		return []*types.Task{freshTask}, nil
+	})
+	require.NoError(t, err)
+	require.True(t, refetched)
+	require.Len(t, got, 1)
+	require.Equal(t, types.TASK_STATUS_SUCCESS, got[0].Status)
+	require.Equal(t, 1, cache.totalTasks)
 }

@@ -4,7 +4,8 @@ load("//bazel/go:go_test.bzl", "go_test")
 go_library(
     name = "sse",
     srcs = [
-        "cache.go",
+        "out_of_window_commits_cache.go",
+        "single_request_cache.go",
         "sse.go",
     ],
     importpath = "go.skia.org/infra/status/go/sse",
@@ -13,6 +14,7 @@ go_library(
         "//go/git",
         "//go/git/repograph",
         "//go/httputils",
+        "//go/metrics2",
         "//go/skerr",
         "//go/sklog",
         "//go/util",
@@ -21,6 +23,7 @@ go_library(
         "//task_scheduler/go/db/cache",
         "//task_scheduler/go/types",
         "//task_scheduler/go/window",
+        "@com_github_hashicorp_golang_lru//simplelru",
         "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/timestamppb",

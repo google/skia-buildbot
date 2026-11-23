@@ -56,15 +56,16 @@ type Config struct {
 }
 
 type SSEServer struct {
-	mtx              sync.Mutex
-	clients          map[*clientStream]bool
-	lastBranchHeads  map[string][]*git.Branch
-	modifiedTasksCh  <-chan []*types.Task
-	cfg              Config
-	ancestryCache    map[string]map[string][]string
-	lastComments     map[string][]*rpc.Comment
-	ignoredCommits   map[string]map[string]bool
-	ignoredTaskSpecs map[string]map[string]bool
+	mtx                sync.Mutex
+	clients            map[*clientStream]bool
+	lastBranchHeads    map[string][]*git.Branch
+	modifiedTasksCh    <-chan []*types.Task
+	cfg                Config
+	ancestryCache      map[string]map[string][]string
+	lastComments       map[string][]*rpc.Comment
+	ignoredCommits     map[string]map[string]bool
+	ignoredTaskSpecs   map[string]map[string]bool
+	outOfWindowCommits *outOfWindowCommitsCache
 }
 
 func New(ctx context.Context, cfg Config) (*SSEServer, error) {
@@ -90,15 +91,21 @@ func New(ctx context.Context, cfg Config) (*SSEServer, error) {
 		return nil, skerr.Fmt("RepoUrlToName is a required configuration field")
 	}
 
+	outOfWindowCommits, err := newOutOfWindowCommitsCache(outOfWindowCommitsCacheMaxEntries)
+	if err != nil {
+		return nil, skerr.Wrapf(err, "failed to create out-of-window commits cache")
+	}
+
 	s := &SSEServer{
-		ancestryCache:    make(map[string]map[string][]string, len(cfg.Repos)),
-		clients:          make(map[*clientStream]bool),
-		lastBranchHeads:  make(map[string][]*git.Branch),
-		modifiedTasksCh:  cfg.TaskDb.ModifiedTasksCh(ctx),
-		lastComments:     make(map[string][]*rpc.Comment),
-		ignoredCommits:   make(map[string]map[string]bool),
-		ignoredTaskSpecs: make(map[string]map[string]bool),
-		cfg:              cfg,
+		ancestryCache:      make(map[string]map[string][]string, len(cfg.Repos)),
+		clients:            make(map[*clientStream]bool),
+		lastBranchHeads:    make(map[string][]*git.Branch),
+		modifiedTasksCh:    cfg.TaskDb.ModifiedTasksCh(ctx),
+		lastComments:       make(map[string][]*rpc.Comment),
+		ignoredCommits:     make(map[string]map[string]bool),
+		ignoredTaskSpecs:   make(map[string]map[string]bool),
+		outOfWindowCommits: outOfWindowCommits,
+		cfg:                cfg,
 	}
 	// Initial branch heads and ancestry cache.
 	for _, repoURL := range cfg.RepoUrls {
@@ -219,17 +226,18 @@ func (s *SSEServer) Handler(w http.ResponseWriter, r *http.Request) {
 	// before running the initial queries; any updates broadcast before the
 	// initial load completes will block until clientStream.run() starts.
 	clientStream := &clientStream{
-		activeTaskSpecs: map[string]bool{},
-		branchRegex:     branchRegex,
-		cancel:          cancel,
-		ch:              make(chan clientEvent),
-		ctx:             ctx,
-		db:              s.cfg.TaskDb,
-		limit:           n,
-		repoURL:         repoURL,
-		taskFilter:      taskFilter,
-		taskSearch:      taskSearch,
-		tCache:          s.cfg.TCache,
+		activeTaskSpecs:    map[string]bool{},
+		branchRegex:        branchRegex,
+		cancel:             cancel,
+		ch:                 make(chan clientEvent),
+		ctx:                ctx,
+		db:                 s.cfg.TaskDb,
+		limit:              n,
+		outOfWindowCommits: s.outOfWindowCommits,
+		repoURL:            repoURL,
+		taskFilter:         taskFilter,
+		taskSearch:         taskSearch,
+		tCache:             s.cfg.TCache,
 		w: &doubleFlushingWriter{
 			flushWriter: gzipWriter,
 			flusher:     flusher,
@@ -255,7 +263,7 @@ func (s *SSEServer) Handler(w http.ResponseWriter, r *http.Request) {
 	s.mtx.Unlock()
 
 	// Build and send the initial response before processing queued events.
-	rq := newRequestCache()
+	rq := newSingleRequestCache()
 	if err := clientStream.SendUpdate(rpcCommits, branchHeads, repoURL, nil, rq, initialComments, ignoredCommits, ignoredTaskSpecs); err != nil {
 		httputils.ReportError(w, err, "failed to build send response", http.StatusInternalServerError)
 		return
@@ -318,6 +326,7 @@ func (s *SSEServer) broadcastLoop(ctx context.Context) {
 
 func (s *SSEServer) broadcastTasks(tasks []*types.Task) {
 	s.cfg.TCache.AddTasks(tasks)
+	s.outOfWindowCommits.InvalidateTasks(tasks)
 
 	tasksByRepo := map[string][]*types.Task{}
 	for _, t := range tasks {
@@ -435,7 +444,7 @@ func (s *SSEServer) checkForNewComments(ctx context.Context) {
 
 func (s *SSEServer) broadcastEvent(ev clientEvent) {
 	if !ev.isKeepalive && ev.rq == nil {
-		ev.rq = newRequestCache()
+		ev.rq = newSingleRequestCache()
 	}
 
 	s.mtx.Lock()
@@ -569,7 +578,7 @@ type clientEvent struct {
 	branchHeads      []*git.Branch
 	repoURL          string
 	tasks            []*types.Task
-	rq               *requestCache
+	rq               *singleRequestCache
 	comments         []*rpc.Comment
 	ignoredCommits   map[string]bool
 	ignoredTaskSpecs map[string]bool
@@ -577,21 +586,51 @@ type clientEvent struct {
 }
 
 type clientStream struct {
-	activeTaskSpecs  map[string]bool
-	branchRegex      *regexp.Regexp
-	cancel           context.CancelFunc
-	ch               chan clientEvent
-	ctx              context.Context
-	db               db.TaskReader
-	displayedCommits []*rpc.LongCommit
-	limit            int
-	repoURL          string
-	taskFilter       taskFilter
-	taskSearch       *regexp.Regexp
-	tCache           cache.TaskCache
-	w                flushWriter
-	wantsNewCommits  bool
-	window           window.Window
+	activeTaskSpecs    map[string]bool
+	branchRegex        *regexp.Regexp
+	cancel             context.CancelFunc
+	ch                 chan clientEvent
+	ctx                context.Context
+	db                 db.TaskReader
+	displayedCommits   []*rpc.LongCommit
+	limit              int
+	outOfWindowCommits *outOfWindowCommitsCache
+	repoURL            string
+	taskFilter         taskFilter
+	taskSearch         *regexp.Regexp
+	tCache             cache.TaskCache
+	w                  flushWriter
+	wantsNewCommits    bool
+	window             window.Window
+}
+
+func (s *clientStream) displaysCommit(hash string) bool {
+	for _, c := range s.displayedCommits {
+		if c.Hash == hash {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRelevantTask reports whether any task in tasks belongs to this stream's
+// repo and references a displayed commit via Revision (so tasks whose blamelist
+// was fully stolen still reach clients displaying their revision) or Commits.
+func (s *clientStream) hasRelevantTask(tasks []*types.Task) bool {
+	for _, t := range tasks {
+		if t.Repo != s.repoURL {
+			continue
+		}
+		if s.displaysCommit(t.Revision) {
+			return true
+		}
+		for _, c := range t.Commits {
+			if s.displaysCommit(c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *clientStream) Done() <-chan struct{} {
@@ -648,8 +687,18 @@ func (s *clientStream) SendEvent(ev clientEvent) error {
 //
 // repoURL must always be set. Either newTasks or newCommits and branchHeads,
 // or all of the above must be set.
-func (s *clientStream) SendUpdate(newCommits []*rpc.LongCommit, branchHeads []*git.Branch, repoURL string, newTasks []*types.Task, rq *requestCache, newComments []*rpc.Comment, ignoredCommits, ignoredTaskSpecs map[string]bool) error {
+func (s *clientStream) SendUpdate(newCommits []*rpc.LongCommit, branchHeads []*git.Branch, repoURL string, newTasks []*types.Task, rq *singleRequestCache, newComments []*rpc.Comment, ignoredCommits, ignoredTaskSpecs map[string]bool) error {
 	if repoURL != s.repoURL {
+		return nil
+	}
+
+	isCommitOnly := len(newCommits) > 0 && len(newTasks) == 0 && len(newComments) == 0
+	if isCommitOnly && !s.wantsNewCommits {
+		return nil
+	}
+
+	isTaskOnly := len(newTasks) > 0 && len(newCommits) == 0 && len(newComments) == 0
+	if isTaskOnly && !s.hasRelevantTask(newTasks) {
 		return nil
 	}
 
@@ -671,6 +720,11 @@ func (s *clientStream) SendUpdate(newCommits []*rpc.LongCommit, branchHeads []*g
 					break
 				}
 			}
+		}
+		// Skip sending matching BranchHeads when no new commits match the
+		// client's branch filter.
+		if isCommitOnly && len(filteredCommits) == 0 {
+			return nil
 		}
 		resp.Update.Commits = filteredCommits
 		// Prepend new commits to keep them sorted newest first
@@ -697,7 +751,7 @@ func (s *clientStream) SendUpdate(newCommits []*rpc.LongCommit, branchHeads []*g
 	// should be cached in the vast majority of cases.
 	var err error
 	resp.Update.Tasks, resp.Update.HideTaskSpecs, err = rq.GetOrCache(repoURL, s.displayedCommits, s.taskFilter, s.taskSearch, func() ([]*rpc.Task, []string, error) {
-		allTasks, err := getTasksForCommits(s.ctx, s.window, s.tCache, s.db, s.repoURL, s.displayedCommits)
+		allTasks, err := getTasksForCommits(s.ctx, s.window, s.tCache, s.db, s.outOfWindowCommits, s.repoURL, s.displayedCommits)
 		if err != nil {
 			return nil, nil, skerr.Wrap(err)
 		}
@@ -887,7 +941,7 @@ func (f taskFilter) Valid() bool {
 	}
 }
 
-func getTasksForCommits(ctx context.Context, w window.Window, tCache cache.TaskCache, tsDB db.TaskReader, repoURL string, commits []*rpc.LongCommit) ([]*types.Task, error) {
+func getTasksForCommits(ctx context.Context, w window.Window, tCache cache.TaskCache, tsDB db.TaskReader, outOfWindowCommits *outOfWindowCommitsCache, repoURL string, commits []*rpc.LongCommit) ([]*types.Task, error) {
 	// Separate commits into cached (in-window) and uncached (out-of-window).
 	var cachedCommits []string
 	var uncachedCommits []*rpc.LongCommit
@@ -928,14 +982,16 @@ func getTasksForCommits(ctx context.Context, w window.Window, tCache cache.TaskC
 		for _, c := range uncachedCommits {
 			c := c // https://golang.org/doc/faq#closures_and_goroutines
 			g.Go(func() error {
-				timestamp := c.Timestamp.AsTime()
-				params := &db.TaskSearchParams{
-					Repo:              &repoURL,
-					BlamelistContains: &c.Hash,
-					TimeStart:         &timestamp,
-					Limit:             &resultsLimit,
-				}
-				tasks, err := tsDB.SearchTasks(ctx, params)
+				tasks, err := outOfWindowCommits.GetOrFetch(repoURL, c.Hash, func() ([]*types.Task, error) {
+					timestamp := c.Timestamp.AsTime()
+					params := &db.TaskSearchParams{
+						Repo:              &repoURL,
+						BlamelistContains: &c.Hash,
+						TimeStart:         &timestamp,
+						Limit:             &resultsLimit,
+					}
+					return tsDB.SearchTasks(ctx, params)
+				})
 				if err != nil {
 					return err
 				}
