@@ -16,9 +16,12 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"net/http/httptrace"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opencensus.io/plugin/ochttp"
@@ -26,15 +29,15 @@ import (
 	"go.skia.org/infra/fiddlek/go/linenumbers"
 	"go.skia.org/infra/fiddlek/go/types"
 	"go.skia.org/infra/go/httputils"
+	"go.skia.org/infra/go/k8s"
 	"go.skia.org/infra/go/metrics2"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/go/util/limitwriter"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 )
 
 const (
@@ -52,8 +55,26 @@ DrawOptions GetDrawOptions() {
 	// on before giving up.
 	numRetries = 8
 
+	// maxPodsPerTry is the maximum number of distinct pods tried per retry attempt.
+	maxPodsPerTry = 10
+
+	// defaultRetryBaseDelay is the base exponential backoff delay between retry
+	// attempts. Across numRetries-1 sleeps, this spans 12.7s (>2 pod refresh cycles).
+	defaultRetryBaseDelay = 100 * time.Millisecond
+
+	// podDeleteTimeout bounds each Kubernetes API call to delete a used fiddler pod.
+	podDeleteTimeout = 10 * time.Second
+
+	// maxDeleteAttempts is the maximum number of attempts to delete a used pod
+	// (initial delete plus retries during fiddlerIPsOneStep refreshes).
+	maxDeleteAttempts = 3
+
+	// fiddlerPort is the HTTP port served by fiddler pods (see --port in
+	// fiddlek/go/fiddler/main.go).
+	fiddlerPort = "8000"
+
 	// localrunURL stands in for a fiddler pods URL when running locally.
-	defaultLocalRunURL = "http://localhost:8000/run"
+	defaultLocalRunURL = "http://localhost:" + fiddlerPort + "/run"
 )
 
 var (
@@ -75,39 +96,58 @@ func toGrMipMapped(b bool) string {
 	}
 }
 
+type fiddlerPod struct {
+	Name string
+	IP   string
+}
+
+type podDeleteState struct {
+	attempts  int
+	inFlight  bool
+	succeeded bool
+}
+
 type Runner struct {
 	sourceDir string
 	local     bool
-	clientset *kubernetes.Clientset
-	rand      *rand.Rand
+	// k8sClient is always nil when local is true.
+	k8sClient      k8s.Client
+	rand           *rand.Rand
+	podURL         func(ip string) string
+	retryBaseDelay time.Duration
+	deleteWG       sync.WaitGroup
 
 	mutex        sync.Mutex // mutex protects the members below.
 	skiaGitHash  string
-	fiddlerIPs   []string
+	fiddlerPods  []fiddlerPod
+	deletedPods  map[string]*podDeleteState
 	k8sNamespace string
 }
 
+func newWithK8sClient(local bool, sourceDir, k8sNamespace string, k8sClient k8s.Client) *Runner {
+	return &Runner{
+		sourceDir:      sourceDir,
+		local:          local,
+		k8sClient:      k8sClient,
+		rand:           rand.New(rand.NewSource(time.Now().UnixNano())),
+		podURL:         func(ip string) string { return fmt.Sprintf("http://%s:%s", ip, fiddlerPort) },
+		retryBaseDelay: defaultRetryBaseDelay,
+		fiddlerPods:    []fiddlerPod{},
+		deletedPods:    map[string]*podDeleteState{},
+		k8sNamespace:   k8sNamespace,
+	}
+}
+
 func New(local bool, sourceDir, k8sNamespace string) (*Runner, error) {
-	ret := &Runner{
-		sourceDir:    sourceDir,
-		local:        local,
-		rand:         rand.New(rand.NewSource(time.Now().UnixNano())),
-		fiddlerIPs:   []string{},
-		k8sNamespace: k8sNamespace,
-	}
+	var k8sClient k8s.Client
 	if !local {
-		config, err := rest.InClusterConfig()
+		var err error
+		k8sClient, err = k8s.NewInClusterClient(context.Background())
 		if err != nil {
-			return nil, skerr.Wrapf(err, "Failed to get in-cluster config")
+			return nil, skerr.Wrapf(err, "Failed to get in-cluster k8s client")
 		}
-		sklog.Infof("Auth username: %s", config.Username)
-		clientset, err := kubernetes.NewForConfig(config)
-		if err != nil {
-			return nil, skerr.Wrapf(err, "Failed to get in-cluster clientset")
-		}
-		ret.clientset = clientset
 	}
-	return ret, nil
+	return newWithK8sClient(local, sourceDir, k8sNamespace, k8sClient), nil
 }
 
 // Start loads the fiddler IPs and then starts a goroutine to update the IPs in the background.
@@ -134,29 +174,72 @@ func isPodReady(p v1.Pod) bool {
 	return false
 }
 
-// fiddlerIPsOneStep refreshes a list of fiddler pod IP addresses just once.
+// fiddlerIPsOneStep refreshes the list of Ready fiddler pods just once and
+// retries any previously failed pod deletions for pods still active in Kubernetes.
 func (r *Runner) fiddlerIPsOneStep(ctx context.Context) error {
-	var ips []string
+	var pods []fiddlerPod
+	readyNames := map[string]struct{}{}
+	undeletedNames := map[string]struct{}{}
 	if r.local {
-		ips = []string{"127.0.0.1"}
+		pods = []fiddlerPod{{Name: "local", IP: "127.0.0.1"}}
 	} else {
-		pods, err := r.clientset.CoreV1().Pods(r.k8sNamespace).List(ctx, metav1.ListOptions{
+		podList, err := r.k8sClient.ListPods(ctx, r.k8sNamespace, metav1.ListOptions{
 			LabelSelector: "app=fiddler",
 		})
 		if err != nil {
 			return skerr.Wrapf(err, "Could not list fiddler pods")
 		}
-		ips = make([]string, 0, len(pods.Items))
-		for _, p := range pods.Items {
+		pods = make([]fiddlerPod, 0, len(podList))
+		for _, p := range podList {
+			if p.DeletionTimestamp == nil {
+				undeletedNames[p.Name] = struct{}{}
+			}
 			// Note that the PodIP can be the empty string. Who knew?
 			if p.Status.PodIP != "" && isPodReady(p) {
-				ips = append(ips, p.Status.PodIP)
+				readyNames[p.Name] = struct{}{}
+				pods = append(pods, fiddlerPod{
+					Name: p.Name,
+					IP:   p.Status.PodIP,
+				})
 			}
 		}
 	}
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	r.fiddlerIPs = ips
+	filtered := make([]fiddlerPod, 0, len(pods))
+	for _, p := range pods {
+		if _, deleted := r.deletedPods[p.Name]; !deleted {
+			filtered = append(filtered, p)
+		}
+	}
+	var toRetry []string
+	for name, state := range r.deletedPods {
+		if state.inFlight {
+			continue
+		}
+		if state.succeeded {
+			if _, stillReady := readyNames[name]; !stillReady {
+				delete(r.deletedPods, name)
+			}
+			continue
+		}
+		if _, stillUndeleted := undeletedNames[name]; !stillUndeleted {
+			delete(r.deletedPods, name)
+			continue
+		}
+		if state.attempts < maxDeleteAttempts {
+			state.attempts++
+			state.inFlight = true
+			toRetry = append(toRetry, name)
+		} else {
+			delete(r.deletedPods, name)
+		}
+	}
+	r.fiddlerPods = filtered
+	r.mutex.Unlock()
+
+	for _, name := range toRetry {
+		r.startPodDelete(ctx, name)
+	}
 	return nil
 }
 
@@ -234,7 +317,10 @@ func ValidateOptions(opts types.Options) error {
 	return nil
 }
 
-func (r *Runner) singleRun(ctx context.Context, url string, body io.Reader) (*types.Result, error) {
+// singleRun sends a fiddle request to url and returns the parsed result, whether
+// the target pod may have accepted the request (and therefore will shut down),
+// and any error.
+func (r *Runner) singleRun(ctx context.Context, url string, body io.Reader) (*types.Result, bool, error) {
 	ctx, span := trace.StartSpan(ctx, "run.singleRun")
 	defer span.End()
 
@@ -242,10 +328,16 @@ func (r *Runner) singleRun(ctx context.Context, url string, body io.Reader) (*ty
 	client := &http.Client{Transport: &ochttp.Transport{}}
 	var output bytes.Buffer
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
+	var requestSent atomic.Bool
+	traceCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() {
+			requestSent.Store(true)
+		},
+	})
+	req, err := http.NewRequestWithContext(traceCtx, http.MethodPost, url, body)
 	if err != nil {
 		sklog.Errorf("Failed to create POST request: %s", err)
-		return nil, failedToSendErr
+		return nil, false, failedToSendErr
 	}
 
 	// Pods come and go, so don't keep the connection alive.
@@ -253,7 +345,7 @@ func (r *Runner) singleRun(ctx context.Context, url string, body io.Reader) (*ty
 	resp, err := client.Do(req)
 	if err != nil {
 		sklog.Errorf("Failed to POST to %q: %s", url, err)
-		return nil, failedToSendErr
+		return nil, requestSent.Load(), failedToSendErr
 	}
 	defer util.Close(resp.Body)
 	span.Annotate([]trace.Attribute{
@@ -261,28 +353,28 @@ func (r *Runner) singleRun(ctx context.Context, url string, body io.Reader) (*ty
 	}, "fiddler response")
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, alreadyRunningFiddleErr
+		return nil, false, alreadyRunningFiddleErr
 	}
 	n, err := io.Copy(limitwriter.New(&output, types.MAX_JSON_SIZE), resp.Body)
 	if n == types.MAX_JSON_SIZE {
-		return nil, skerr.Fmt("Response too large, truncated at %d bytes.", n)
+		return nil, true, skerr.Fmt("Response too large, truncated at %d bytes.", n)
 	}
 	truncOutput := util.Truncate(output.String(), 20)
 	sklog.Infof("Got response: %q", truncOutput)
 	if err != nil {
-		return nil, skerr.Fmt("Failed to read response: %s", err)
+		return nil, true, skerr.Fmt("Failed to read response: %s", err)
 	}
 	// Parse the output into types.Result.
 	res := &types.Result{}
 	if err := json.Unmarshal(output.Bytes(), res); err != nil {
 		sklog.Errorf("Received erroneous output: %q", truncOutput)
-		return nil, skerr.Fmt("Failed to decode results from run at %q: %s, %q", url, err, truncOutput)
+		return nil, true, skerr.Fmt("Failed to decode results from run at %q: %s, %q", url, err, truncOutput)
 	}
 	if strings.HasPrefix(res.Execute.Errors, "Invalid JSON Request") {
-		sklog.Errorf("Failed to send valid JSON: res.Execute.Errors : %s", err)
-		return nil, failedToSendErr
+		sklog.Errorf("Failed to send valid JSON: res.Execute.Errors : %s", res.Execute.Errors)
+		return nil, true, failedToSendErr
 	}
-	return res, nil
+	return res, true, nil
 }
 
 // Run executes fiddle_run and then parses the JSON output into types.Results.
@@ -308,59 +400,124 @@ func (r *Runner) Run(ctx context.Context, local bool, req *types.FiddleContext) 
 	// If not local then use the k8s api to pick an open fiddler pod to send
 	// the request to. Send a GET / to each one until you find an idle instance.
 	if local {
-		return r.singleRun(ctx, getLocalURL(ctx), bytes.NewReader(b))
-	} else {
-		// Try to run the fiddle on an open pod. If all pods are busy then
-		// wait a bit and try again.
-		for tries := 0; tries < numRetries; tries++ {
-			ips := r.randPodIPs()
-			for _, p := range ips {
-				rootURL := fmt.Sprintf("http://%s:8000", p)
-				sklog.Infof("%q Trying: %q", req.Hash, rootURL)
-				// Run the fiddle in the open pod.
-				ret, err := r.singleRun(ctx, rootURL+"/run", bytes.NewReader(b))
-				if err == alreadyRunningFiddleErr || err == failedToSendErr {
-					sklog.Warningf("%q Couldn't run on pod: %s", req.Hash, err)
-					continue
-				} else {
-					return ret, skerr.Wrapf(err, "Problem running fiddle %s", req.Hash)
-				}
-			}
-			// Let the pods run and see of any new ones open up.
-			time.Sleep((1 << uint64(tries)) * time.Millisecond)
-		}
-		runExhaustion.Inc(1)
-		return nil, skerr.Fmt("%q Failed to find an available server to run the fiddle.", req.Hash)
+		res, _, err := r.singleRun(ctx, getLocalURL(ctx), bytes.NewReader(b))
+		return res, err
 	}
+	// Try to run the fiddle on an open pod. If all pods are busy then
+	// wait a bit and try again.
+	for tries := 0; tries < numRetries; tries++ {
+		if ctx.Err() != nil {
+			return nil, skerr.Wrap(ctx.Err())
+		}
+		pods := r.randPods()
+		for _, p := range pods {
+			rootURL := r.podURL(p.IP)
+			sklog.Infof("%q Trying: %q (%s)", req.Hash, rootURL, p.Name)
+			// Run the fiddle in the open pod.
+			ret, podConsumed, err := r.singleRun(ctx, rootURL+"/run", bytes.NewReader(b))
+			if podConsumed {
+				r.deleteUsedPod(ctx, p)
+			}
+			if err == alreadyRunningFiddleErr || err == failedToSendErr {
+				sklog.Warningf("%q Couldn't run on pod %s: %s", req.Hash, p.Name, err)
+				if ctx.Err() != nil {
+					return nil, skerr.Wrap(ctx.Err())
+				}
+				continue
+			}
+			return ret, skerr.Wrapf(err, "Problem running fiddle %s", req.Hash)
+		}
+		if tries < numRetries-1 {
+			// Let the pods run and see if any new ones open up.
+			timer := time.NewTimer(r.retryBaseDelay * (1 << uint64(tries)))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, skerr.Wrap(ctx.Err())
+			case <-timer.C:
+			}
+		}
+	}
+	runExhaustion.Inc(1)
+	return nil, skerr.Fmt("%q Failed to find an available server to run the fiddle.", req.Hash)
 }
 
-func (r *Runner) podIPs() []string {
+// deleteUsedPod removes pod from the local Ready list immediately and deletes
+// it asynchronously in Kubernetes so the ReplicaSet creates a fresh pod without
+// triggering kubelet CrashLoopBackOff on single-request container exit.
+func (r *Runner) deleteUsedPod(ctx context.Context, pod fiddlerPod) {
+	r.mutex.Lock()
+	for i, p := range r.fiddlerPods {
+		if p.Name == pod.Name {
+			r.fiddlerPods = slices.Delete(r.fiddlerPods, i, i+1)
+			break
+		}
+	}
+	if _, exists := r.deletedPods[pod.Name]; exists {
+		r.mutex.Unlock()
+		return
+	}
+	r.deletedPods[pod.Name] = &podDeleteState{attempts: 1, inFlight: true}
+	r.mutex.Unlock()
+
+	r.startPodDelete(ctx, pod.Name)
+}
+
+func (r *Runner) startPodDelete(ctx context.Context, name string) {
+	deleteCtx := context.WithoutCancel(ctx)
+	r.deleteWG.Add(1)
+	go func() {
+		defer r.deleteWG.Done()
+		callCtx, cancel := context.WithTimeout(deleteCtx, podDeleteTimeout)
+		defer cancel()
+		err := r.k8sClient.DeletePod(callCtx, r.k8sNamespace, name, metav1.DeleteOptions{})
+		succeeded := err == nil || apierrors.IsNotFound(err)
+		if !succeeded {
+			sklog.Warningf("Failed to delete used fiddler pod %q: %s", name, err)
+		}
+		r.mutex.Lock()
+		if state, ok := r.deletedPods[name]; ok {
+			state.inFlight = false
+			if succeeded {
+				state.succeeded = true
+			} else if state.attempts >= maxDeleteAttempts {
+				delete(r.deletedPods, name)
+			}
+		}
+		r.mutex.Unlock()
+	}()
+}
+
+func (r *Runner) pods() []fiddlerPod {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
-	return append([]string(nil), r.fiddlerIPs...)
+	return append([]fiddlerPod(nil), r.fiddlerPods...)
 }
 
-// randPodIPs returns 10 random pods IPs.
+// randPods returns up to maxPodsPerTry distinct random Ready pods without replacement.
 //
 // Only return a subset, not the full list, as this may lead to a thundering
 // herd problem. I.e. A large number of incoming requests will hit the backends
 // and cause requests to fail, so requests have to look further down the list
 // of pods, increasing traffic further.
-func (r *Runner) randPodIPs() []string {
-	ret := []string{}
-	ips := r.podIPs()
-	n := len(ips)
+func (r *Runner) randPods() []fiddlerPod {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	n := len(r.fiddlerPods)
 	if n == 0 {
-		return ret
+		return nil
 	}
-	for i := 0; i < 10; i++ {
-		ret = append(ret, ips[rand.Intn(n)])
+	pods := append([]fiddlerPod(nil), r.fiddlerPods...)
+	count := min(maxPodsPerTry, n)
+	for i := 0; i < count; i++ {
+		j := i + r.rand.Intn(n-i)
+		pods[i], pods[j] = pods[j], pods[i]
 	}
-	return ret
+	return pods[:count]
 }
 
 func singlePodVersion(client *http.Client, address string) (string, types.State, bool) {
-	rootURL := fmt.Sprintf("http://%s:8000", address)
+	rootURL := fmt.Sprintf("http://%s:%s", address, fiddlerPort)
 	req, err := http.NewRequest("GET", rootURL, nil)
 	if err != nil {
 		sklog.Infof("Failed to create request for fiddler status: %s", err)
@@ -389,13 +546,13 @@ func (r *Runner) metricsSingleStep() {
 	idleCount := 0
 	// What versions of skia are all the fiddlers running.
 	versions := map[string]int{}
-	ips := r.podIPs()
+	pods := r.pods()
 	fastClient := httputils.NewFastTimeoutClient()
 	for _, st := range types.AllStates {
 		metrics2.GetCounter("fiddler_pod_state", map[string]string{"state": string(st)}).Reset()
 	}
-	for _, address := range ips {
-		if ver, st, ok := singlePodVersion(fastClient, address); ok {
+	for _, p := range pods {
+		if ver, st, ok := singlePodVersion(fastClient, p.IP); ok {
 			idleCount += 1
 			versions[ver] += 1
 			metrics2.GetCounter("fiddler_pod_state", map[string]string{"state": string(st)}).Inc(1)
@@ -415,7 +572,7 @@ func (r *Runner) metricsSingleStep() {
 		}
 	}
 	podsIdle.Update(int64(idleCount))
-	podsTotal.Update(int64(len(ips)))
+	podsTotal.Update(int64(len(pods)))
 }
 
 // Metrics captures metrics on the state of all the fiddler pods.

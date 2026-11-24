@@ -44,14 +44,16 @@ import (
 
 // flags
 var (
-	distDir          = flag.String("dist_dir", ".", "The directory to find dist/, which contains templates, JS, and CSS files as producted by Bazel.")
-	fiddleRoot       = flag.String("fiddle_root", "", "Directory location where all the work is done.")
-	local            = flag.Bool("local", false, "Running locally if true. As opposed to in production.")
-	promPort         = flag.String("prom_port", ":20000", "Metrics service address (e.g., ':10110')")
-	port             = flag.String("port", ":8000", "HTTP service address (e.g., ':8000')")
-	scrapExchange    = flag.String("scrapexchange", "http://scrapexchange:9000", "Scrap exchange service HTTP address.")
-	sourceImageDir   = flag.String("source_image_dir", "./source", "The directory to load the source images from.")
-	fiddlerNamespace = flag.String("fiddler_namespace", "default", "The k8s namespace that the fiddlers live in. ")
+	distDir           = flag.String("dist_dir", ".", "The directory to find dist/, which contains templates, JS, and CSS files as producted by Bazel.")
+	fiddleRoot        = flag.String("fiddle_root", "", "Directory location where all the work is done.")
+	local             = flag.Bool("local", false, "Running locally if true. As opposed to in production.")
+	promPort          = flag.String("prom_port", ":20000", "Metrics service address (e.g., ':10110')")
+	port              = flag.String("port", ":8000", "HTTP service address (e.g., ':8000')")
+	scrapExchange     = flag.String("scrapexchange", "http://scrapexchange:9000", "Scrap exchange service HTTP address.")
+	sourceImageDir    = flag.String("source_image_dir", "./source", "The directory to load the source images from.")
+	fiddlerNamespace  = flag.String("fiddler_namespace", "default", "The k8s namespace that the fiddlers live in. ")
+	runRateLimitQPS   = flag.Float64("run_rate_limit_qps", defaultRunRateLimitQPS, "Per-client-IP QPS limit for POST /_/run. Set <= 0 to disable.")
+	runRateLimitBurst = flag.Int("run_rate_limit_burst", defaultRunRateLimitBurst, "Per-client-IP burst limit for POST /_/run.")
 )
 
 var (
@@ -118,6 +120,7 @@ var (
 	namedFailures       = metrics2.GetCounter("named_failures", nil)
 	maybeSecViolations  = metrics2.GetCounter("maybe_sec_container_violation", nil)
 	runs                = metrics2.GetCounter("runs", nil)
+	runRateLimited      = metrics2.GetCounter("run_rate_limited", nil)
 	tryNamedLiveness    = metrics2.NewLiveness("try_named")
 
 	fiddleStore  store.Store
@@ -126,6 +129,7 @@ var (
 	failingNamed = []store.Named{}
 	failingMutex = sync.Mutex{}
 	run          *runner.Runner
+	runLimiter   *ipRateLimiter
 	scrapClient  scrap.ScrapExchange
 )
 
@@ -378,7 +382,7 @@ func sourceHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func runHandler(w http.ResponseWriter, r *http.Request) {
-	ctx, span := trace.StartSpan(context.Background(), "fiddleRunHandler")
+	ctx, span := trace.StartSpan(r.Context(), "fiddleRunHandler")
 	defer span.End()
 
 	w.Header().Add("Access-Control-Allow-Origin", "*")
@@ -387,13 +391,21 @@ func runHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		return
 	}
+	defer util.Close(r.Body)
 
 	defer timer.NewWithSummary("latency", metrics2.GetFloat64SummaryMetric("latency", map[string]string{"path": r.URL.Path})).Stop()
 
-	sklog.Infof("RemoteAddr: %s %s", r.RemoteAddr, r.Header.Get("X-Forwarded-For"))
+	ip := clientIP(r)
+	sklog.Infof("RemoteAddr: %s X-Forwarded-For: %q clientIP: %s", r.RemoteAddr, strings.Join(r.Header.Values("X-Forwarded-For"), ", "), ip)
+	if !runLimiter.allow(ip) {
+		runRateLimited.Inc(1)
+		w.Header().Set("Retry-After", strconv.Itoa(runLimiter.retryAfterSeconds()))
+		httputils.ReportError(w, skerr.Fmt("Rate limited /_/run request from %s", ip), "Too many requests.", http.StatusTooManyRequests)
+		return
+	}
+
 	req := &types.FiddleContext{}
 	dec := json.NewDecoder(r.Body)
-	defer util.Close(r.Body)
 	if err := dec.Decode(req); err != nil {
 		httputils.ReportError(w, err, "Failed to decode request.", http.StatusInternalServerError)
 		return
@@ -579,6 +591,7 @@ func main() {
 		"fiddle",
 		common.PrometheusOpt(promPort),
 	)
+	runLimiter = newIPRateLimiter(*runRateLimitQPS, *runRateLimitBurst, maxRunRateLimiters)
 
 	var err error
 	if !*local {

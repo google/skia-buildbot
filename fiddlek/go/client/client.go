@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.skia.org/infra/fiddlek/go/types"
@@ -21,7 +23,28 @@ import (
 
 const (
 	RETRIES = 2
+
+	maxRetryAfter = time.Minute
 )
+
+func retryAfterDuration(resp *http.Response) time.Duration {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return 0
+	}
+	v := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+		return min(time.Duration(secs)*time.Second, maxRetryAfter)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return min(d, maxRetryAfter)
+		}
+	}
+	return 0
+}
 
 // singleRequest does a single request to run a fiddle
 //
@@ -48,7 +71,7 @@ func singleRequest(c *http.Client, body []byte, domain string, sleep time.Durati
 			body = string(b)
 		}
 		sklog.Infof("Send failed %q: %s", body, resp.Status)
-		time.Sleep(sleep)
+		time.Sleep(max(sleep, retryAfterDuration(resp)))
 		return nil, false
 	}
 	var runResults types.RunResults
