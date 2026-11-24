@@ -14,13 +14,16 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	cipd_pkg "go.chromium.org/luci/cipd/client/cipd/pkg"
 	cipd_common "go.chromium.org/luci/cipd/common"
 
 	"go.skia.org/infra/go/cipd"
 	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/skerr"
+	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/task_driver/go/lib/bazel"
 	"go.skia.org/infra/task_driver/go/lib/os_steps"
 	"go.skia.org/infra/task_driver/go/td"
@@ -129,7 +132,7 @@ func main() {
 		}
 		defer bzl.Cleanup()
 
-		return buildPackages(ctx, bzl, *targets, pkgs, *rbe)
+		return buildPackages(ctx, bzl, *targets, pkgs, *rbe, defaultBackOff)
 	}); err != nil {
 		td.Fatal(ctx, err)
 	}
@@ -192,12 +195,38 @@ func splitPair(ctx context.Context, elem, sep string) (string, string) {
 	return split[0], split[1]
 }
 
+// defaultBackOff returns the exponential backoff settings used to retry Bazel
+// command failures.
+func defaultBackOff() backoff.BackOff {
+	return backoff.NewExponentialBackOff(
+		backoff.WithInitialInterval(5*time.Second),
+		backoff.WithRandomizationFactor(0.5),
+		backoff.WithMultiplier(2),
+		backoff.WithMaxInterval(time.Minute),
+		backoff.WithMaxElapsedTime(15*time.Minute),
+	)
+}
+
 // buildPackages builds each requested target for every platform in pkgs and
 // copies the outputs reported by `bazelisk cquery --output=files` into each
-// platform's temporary directory.
-func buildPackages(ctx context.Context, bzl *bazel.Bazel, targets []string, pkgs []*pkgSpec, rbe bool) error {
+// platform's temporary directory. Failed Bazel commands are retried using
+// backoffs created by newBackOff.
+func buildPackages(ctx context.Context, bzl *bazel.Bazel, targets []string, pkgs []*pkgSpec, rbe bool, newBackOff func() backoff.BackOff) error {
+	// Retry each Bazel invocation directly rather than via exec.WithRetryContext
+	// so each attempt uses fresh stdout/stderr buffers and failed attempts'
+	// stdout cannot pollute parsed info/cquery output. All failures are retried
+	// unconditionally because Bazel uses exit code 1 for both transient
+	// repository fetch failures and deterministic build errors.
+	doWithRetry := func(ctx context.Context, do func(context.Context, string, ...string) (string, error), subCmd string, args ...string) (string, error) {
+		return backoff.RetryNotifyWithData(func() (string, error) {
+			return do(ctx, subCmd, args...)
+		}, backoff.WithContext(newBackOff(), ctx), func(err error, delay time.Duration) {
+			sklog.Warningf("bazelisk %s failed, retrying in %s: %s", subCmd, delay, err)
+		})
+	}
+
 	// Find the execution_root, in which all outputs will be built.
-	output, err := bzl.Do(ctx, "info", "execution_root")
+	output, err := doWithRetry(ctx, bzl.Do, "info", "execution_root")
 	if err != nil {
 		return err
 	}
@@ -216,14 +245,14 @@ func buildPackages(ctx context.Context, bzl *bazel.Bazel, targets []string, pkgs
 			// Perform the build.
 			platformFlag := fmt.Sprintf("--platforms=%s", pkg.bazelPlatform)
 			args := append([]string{platformFlag}, targets...)
-			if _, err := doFunc(ctx, "build", args...); err != nil {
+			if _, err := doWithRetry(ctx, doFunc, "build", args...); err != nil {
 				return err
 			}
 
 			// Copy the outputs to the destination dir. Run cquery with the same
 			// flags as build so Bazel reuses the analysis cache.
 			for _, target := range targets {
-				output, err := doFunc(ctx, "cquery", platformFlag, "--output=files", target)
+				output, err := doWithRetry(ctx, doFunc, "cquery", platformFlag, "--output=files", target)
 				if err != nil {
 					return err
 				}
