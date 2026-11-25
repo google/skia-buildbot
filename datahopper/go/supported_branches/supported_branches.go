@@ -138,7 +138,7 @@ func metricsForRepo(repo *gitiles.Repo, newMetrics map[metrics2.Int64Metric]stru
 					}
 					if !canRunTask {
 						botExists = 0
-						sklog.Warningf("No bot can run %s on %s in %s", taskName, branch.Ref, repo.URL)
+						sklog.Warningf("No bot can run %s on %s in %s", taskName, branch.Ref, repo.URL())
 						break
 					}
 				}
