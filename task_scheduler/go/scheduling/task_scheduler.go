@@ -1492,10 +1492,10 @@ func (s *TaskScheduler) CloneQueue() []*TaskCandidate {
 	return rv
 }
 
-// timeDecay24Hr computes a linear time decay amount for the given duration,
-// given the requested decay amount at 24 hours.
+// timeDecay24Hr computes an exponential time decay amount for the given
+// duration, given the requested decay amount at 24 hours.
 func timeDecay24Hr(decayAmt24Hr float64, elapsed time.Duration) float64 {
-	return math.Max(1.0-(1.0-decayAmt24Hr)*(float64(elapsed)/float64(24*time.Hour)), 0.0)
+	return math.Pow(decayAmt24Hr, float64(elapsed)/float64(24*time.Hour))
 }
 
 // timeDecayForCommit computes a multiplier for a task candidate score based
@@ -1506,13 +1506,7 @@ func (s *TaskScheduler) timeDecayForCommit(currentTime, commitTime time.Time) fl
 		// Shortcut for special case.
 		return 1.0
 	}
-	rv := timeDecay24Hr(s.timeDecayAmt24Hr, commitTime.Sub(commitTime))
-	// TODO(benjaminwagner): Change to an exponential decay to prevent
-	// zero/negative scores.
-	//if rv == 0.0 {
-	//	sklog.Warningf("timeDecayForCommit is zero. Now: %s, Commit: %s ts %s, TimeDecay: %2f\nDetails: %v", now, commit.Hash, commit.Timestamp, s.timeDecayAmt24Hr, commit)
-	//}
-	return rv
+	return timeDecay24Hr(s.timeDecayAmt24Hr, currentTime.Sub(commitTime))
 }
 
 func (s *TaskScheduler) GetSkipTasks() *skip_tasks.DB {

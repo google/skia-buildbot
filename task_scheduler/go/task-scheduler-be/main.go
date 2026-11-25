@@ -63,7 +63,7 @@ var (
 	local                = flag.Bool("local", false, "Whether we're running on a dev machine vs in production.")
 	rbeInstance          = flag.String("rbe-instance", "projects/chromium-swarm/instances/default_instance", "CAS instance to use")
 	repoUrls             = common.NewMultiStringFlag("repo", nil, "Repositories for which to schedule tasks.")
-	scoreDecay24Hr       = flag.Float64("score-decay-24hr", 0.9, "Task candidate scores are penalized using linear time decay. This is the desired value after 24 hours. Setting it to 1.0 causes commits not to be prioritized according to commit time.")
+	scoreDecay24Hr       = flag.Float64("score-decay-24hr", 0.9, "Task candidate scores are penalized using exponential time decay. This is the desired value after 24 hours. Setting it to 1.0 causes commits not to be prioritized according to commit time.")
 	swarmingServers      = swarming_task_execution_v2.SwarmingServersFlag("swarming-server", fmt.Sprintf("Maps Swarming server to its associated realm and pools, eg. %q. The first is used as the default.", swarming_task_execution_v2.ExpectSwarmingServersFlagFormat))
 	timePeriod           = flag.String("time-window", "4d", "Time period to use.")
 	commitWindow         = flag.Int("commit-window", 10, "Minimum number of recent commits to keep in the timeWindow.")

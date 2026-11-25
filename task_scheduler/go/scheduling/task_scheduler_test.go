@@ -1580,27 +1580,72 @@ func TestTimeDecay24Hr(t *testing.T) {
 		{
 			decayAmt24Hr: 0.5,
 			elapsed:      12 * time.Hour,
-			out:          0.75,
+			out:          math.Sqrt(0.5),
 		},
 		{
 			decayAmt24Hr: 0.5,
 			elapsed:      36 * time.Hour,
-			out:          0.25,
+			out:          math.Pow(0.5, 1.5),
 		},
 		{
 			decayAmt24Hr: 0.5,
 			elapsed:      48 * time.Hour,
-			out:          0.0,
+			out:          0.25,
 		},
 		{
 			decayAmt24Hr: 0.5,
 			elapsed:      72 * time.Hour,
-			out:          0.0,
+			out:          0.125,
 		},
 	}
 	for i, c := range tc {
-		require.Equal(t, c.out, timeDecay24Hr(c.decayAmt24Hr, c.elapsed), fmt.Sprintf("test case #%d", i))
+		require.InDelta(t, c.out, timeDecay24Hr(c.decayAmt24Hr, c.elapsed), 1e-9, fmt.Sprintf("test case #%d", i))
 	}
+}
+
+func TestTimeDecayForCommit(t *testing.T) {
+	currentTime := time.Date(2026, time.November, 25, 12, 0, 0, 0, time.UTC)
+
+	s := &TaskScheduler{timeDecayAmt24Hr: 1.0}
+	require.Equal(t, 1.0, s.timeDecayForCommit(currentTime, currentTime.Add(-24*time.Hour)))
+
+	s = &TaskScheduler{timeDecayAmt24Hr: 0.9}
+	require.InDelta(t, 1.0, s.timeDecayForCommit(currentTime, currentTime), 1e-9)
+	require.InDelta(t, math.Sqrt(0.9), s.timeDecayForCommit(currentTime, currentTime.Add(-12*time.Hour)), 1e-9)
+	require.InDelta(t, 0.9, s.timeDecayForCommit(currentTime, currentTime.Add(-24*time.Hour)), 1e-9)
+	require.InDelta(t, math.Pow(0.9, 4), s.timeDecayForCommit(currentTime, currentTime.Add(-96*time.Hour)), 1e-9)
+	require.InDelta(t, math.Pow(0.9, 10), s.timeDecayForCommit(currentTime, currentTime.Add(-240*time.Hour)), 1e-9)
+	require.InDelta(t, math.Pow(0.9, 20), s.timeDecayForCommit(currentTime, currentTime.Add(-480*time.Hour)), 1e-9)
+}
+
+func TestScoreCandidate_TimeDecay(t *testing.T) {
+	ctx := context.Background()
+	currentTime := time.Date(2026, time.November, 25, 12, 0, 0, 0, time.UTC)
+	s := &TaskScheduler{timeDecayAmt24Hr: 0.9}
+	makeCand := func(created time.Time) *TaskCandidate {
+		return &TaskCandidate{
+			Commits: []string{"c1"},
+			Jobs: []*types.Job{
+				{Created: created, Priority: 0.5},
+			},
+		}
+	}
+	recent := makeCand(currentTime.Add(-1 * time.Hour))
+	old := makeCand(currentTime.Add(-72 * time.Hour))
+	veryOld := makeCand(currentTime.Add(-300 * time.Hour))
+	s.scoreCandidate(ctx, recent, currentTime, currentTime.Add(-1*time.Hour), nil)
+	s.scoreCandidate(ctx, old, currentTime, currentTime.Add(-72*time.Hour), nil)
+	s.scoreCandidate(ctx, veryOld, currentTime, currentTime.Add(-300*time.Hour), nil)
+
+	expectedOldDecay := math.Pow(0.9, 3)
+	expectedVeryOldDecay := math.Pow(0.9, 12.5)
+	require.InDelta(t, expectedOldDecay, old.Diagnostics.Scoring.TimeDecay, 1e-9)
+	require.Greater(t, recent.Score, old.Score)
+	require.InDelta(t, 2.0*0.5*expectedOldDecay, old.Score, 1e-9)
+	require.InDelta(t, expectedVeryOldDecay, veryOld.Diagnostics.Scoring.TimeDecay, 1e-9)
+	require.Greater(t, old.Score, veryOld.Score)
+	require.Greater(t, veryOld.Score, 0.0)
+	require.InDelta(t, 2.0*0.5*expectedVeryOldDecay, veryOld.Score, 1e-9)
 }
 
 func TestRegenerateTaskQueue(t *testing.T) {
