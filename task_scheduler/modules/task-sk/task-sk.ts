@@ -200,10 +200,6 @@ export class TaskSk extends ElementSk {
     if (!this.taskID || !this.rpc) {
       return;
     }
-    const summaryPromise = fetch(`/json/task-summary/${this.taskID}`)
-      .then(jsonOrThrow)
-      .catch(() => null);
-
     this.rpc!.getTask({
       id: this.taskID,
       includeStats: false,
@@ -224,6 +220,13 @@ export class TaskSk extends ElementSk {
       }
       [this.statusText, this.statusColor] = taskStatusToTextColor.get(this.task.status)!;
       this.swarmingTaskLink = `https://${this.task.taskExecutor}/task?id=${this.task.swarmingTaskId}`;
+      const summaryPromise: Promise<TaskSummary | null> =
+        this.task.status === TaskStatus.TASK_STATUS_FAILURE ||
+        this.task.status === TaskStatus.TASK_STATUS_MISHAP
+          ? fetch(`/json/task-summary/${this.task.id}`)
+              .then(jsonOrThrow)
+              .catch(() => null)
+          : Promise.resolve(null);
       const jobReqs = this.task.jobs!.map((jobID: string) => this.rpc!.getJob({ id: jobID }));
       Promise.all([summaryPromise, Promise.all(jobReqs)]).then(
         ([summary, jobResps]: [TaskSummary | null, GetJobResponse[]]) => {

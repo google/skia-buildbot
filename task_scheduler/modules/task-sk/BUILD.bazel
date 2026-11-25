@@ -1,4 +1,4 @@
-load("//infra-sk:index.bzl", "sk_demo_page_server", "sk_element", "sk_element_puppeteer_test", "sk_page")
+load("//infra-sk:index.bzl", "karma_test", "sk_demo_page_server", "sk_element", "sk_element_puppeteer_test", "sk_page")
 
 sk_demo_page_server(
     name = "demo_page_server",
@@ -54,5 +54,19 @@ sk_element_puppeteer_test(
     deps = [
         "//infra-sk/modules/theme-chooser-sk",
         "//puppeteer-tests:util_ts_lib",
+    ],
+)
+
+karma_test(
+    name = "task-sk_test",
+    src = "task-sk_test.ts",
+    deps = [
+        ":task-sk",
+        "//:node_modules/@types/chai",
+        "//:node_modules/chai",
+        "//:node_modules/fetch-mock",
+        "//infra-sk/modules:test_util_ts_lib",
+        "//task_scheduler/modules/rpc:index_ts_lib",
+        "//task_scheduler/modules/rpc-mock:index_ts_lib",
     ],
 )

@@ -62,12 +62,17 @@ go_binary(
 
 go_test(
     name = "status_test",
-    srcs = ["failure_classes_test.go"],
+    srcs = [
+        "failure_classes_test.go",
+        "main_test.go",
+    ],
     embed = [":status_lib"],
     deps = [
         "//autogardener/go/db/mocks",
         "//autogardener/go/types",
+        "//go/sklog/sklogimpl",
         "//go/testutils",
+        "@com_github_go_chi_chi_v5//:chi",
         "@com_github_stretchr_testify//require",
     ],
 )

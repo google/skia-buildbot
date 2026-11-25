@@ -298,7 +298,7 @@ func taskSummaryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if summary == nil {
-		httputils.ReportError(w, skerr.Fmt("no task summary for %s", taskID), "no task summary for task", http.StatusNotFound)
+		http.Error(w, "no task summary for task", http.StatusNotFound)
 		return
 	}
 	if err := json.NewEncoder(w).Encode(summary); err != nil {

@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "task-scheduler-fe_lib",
@@ -49,4 +50,18 @@ go_binary(
     name = "task-scheduler-fe",
     embed = [":task-scheduler-fe_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "task-scheduler-fe_test",
+    srcs = ["main_test.go"],
+    embed = [":task-scheduler-fe_lib"],
+    deps = [
+        "//autogardener/go/db/mocks",
+        "//autogardener/go/types",
+        "//go/sklog/sklogimpl",
+        "//go/testutils",
+        "@com_github_go_chi_chi_v5//:chi",
+        "@com_github_stretchr_testify//require",
+    ],
 )
