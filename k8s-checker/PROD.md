@@ -137,15 +137,6 @@ of the other apps in the cluster.
 
 Key metrics: pod_running
 
-## K8sFailedScheduling
-
-The Kubernetes cluster is failing to schedule a pod. This may be because the
-node pool needs to scale up, or because the pod is requesting too many
-resources. Read the associated message field or investigate cluster logs to
-determine the cause and appropriate resolution.
-
-Key metrics: k8s_events
-
 ## PodUnschedulable
 
 The Kubernetes cluster is failing to schedule a pod. This may be because the
