@@ -17,6 +17,7 @@ go_library(
         "//go/sklog",
         "//go/util",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//pkg/apis/clientauthentication/v1:clientauthentication",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
     ],
@@ -34,7 +35,9 @@ go_test(
     embed = [":k8s-deployer_lib"],
     deps = [
         "@com_github_stretchr_testify//require",
-        "@io_k8s_sigs_yaml//:yaml",
+        "@io_k8s_client_go//pkg/apis/clientauthentication/v1:clientauthentication",
+        "@io_k8s_client_go//tools/clientcmd",
+        "@io_k8s_client_go//tools/clientcmd/api",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

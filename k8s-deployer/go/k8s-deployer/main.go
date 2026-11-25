@@ -7,8 +7,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clientauthenticationv1 "k8s.io/client-go/pkg/apis/clientauthentication/v1"
 
 	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/exec"
@@ -44,9 +47,16 @@ const (
 	// control plane with Google credentials.
 	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
 
-	// tokenExpiryMargin is how long before expiry an access token is
-	// considered expired and refreshed.
-	tokenExpiryMargin = 5 * time.Minute
+	// printExecCredentialFlag invokes k8s-deployer as a Kubernetes client-go
+	// exec credential plugin.
+	printExecCredentialFlag = "--print_exec_credential"
+
+	// execCredentialExpiryMargin is subtracted from a token's expiry in
+	// ExecCredential.status.expirationTimestamp so client-go refreshes before
+	// the token expires on the server. Must be smaller than the GCE/GKE
+	// metadata server's ~4-5m cache refresh threshold so a refresh returns a
+	// rotated token.
+	execCredentialExpiryMargin = 2 * time.Minute
 )
 
 var (
@@ -78,6 +88,17 @@ var (
 )
 
 func main() {
+	// Fast-exit before common.InitWithMust when invoked by kubectl as an exec
+	// credential plugin so stdout contains only the ExecCredential JSON and no
+	// Prometheus server is started.
+	if len(os.Args) == 2 && (os.Args[1] == printExecCredentialFlag || os.Args[1] == "-print_exec_credential") {
+		if err := runPrintExecCredential(context.Background(), os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to obtain exec credential: %s\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	autoDeleteCrashingStatefulSetPods := flag.Bool("auto_delete_crashing_statefulset_pods", false, "If set, delete out-of-date and crashing StatefulSet pods after applying changes.")
 	configRepo := flag.String("config_repo", "https://skia.googlesource.com/k8s-config.git", "Repo containing Kubernetes configurations.")
 	configSubdir := flag.String("config_subdir", "", "Subdirectory within the config repo to apply to this cluster.")
@@ -89,6 +110,7 @@ func main() {
 	kubectl := flag.String("kubectl", "kubectl", "Path to the kubectl executable.")
 	k8sServer := flag.String("k8s_server", "", "Address of the Kubernetes server.")
 	googleAuth := flag.Bool("google_auth", false, "If set, authenticate kubectl to the cluster using the pod's Google credentials (e.g. Workload Identity) via a generated kubeconfig, instead of relying on the kubectl wrapper to obtain credentials. Requires --k8s_server.")
+	printExecCredential := flag.Bool("print_exec_credential", false, "If set as the sole argument, print a Kubernetes ExecCredential JSON object for the pod's Google credentials to stdout and exit.")
 
 	common.InitWithMust(
 		"k8s_deployer",
@@ -96,6 +118,9 @@ func main() {
 	)
 	defer sklog.Flush()
 
+	if *printExecCredential {
+		sklog.Fatal("--print_exec_credential must be passed as the sole argument.")
+	}
 	if *configRepo == "" {
 		sklog.Fatal("config_repo is required.")
 	}
@@ -120,18 +145,19 @@ func main() {
 
 	ctx := context.Background()
 
-	var tokenSource oauth2.TokenSource
+	var kubeconfigExecPath string
 	if *googleAuth {
 		if *k8sServer == "" {
 			sklog.Fatal("--google_auth requires --k8s_server.")
 		}
-		ts, err := google.DefaultTokenSource(ctx, cloudPlatformScope)
-		if err != nil {
+		if _, err := google.DefaultTokenSource(ctx, cloudPlatformScope); err != nil {
 			sklog.Fatalf("Failed to create Google token source: %s", err)
 		}
-		// Refresh the token well before it expires so that it doesn't expire
-		// in the middle of a long-running "kubectl apply".
-		tokenSource = oauth2.ReuseTokenSourceWithExpiry(nil, ts, tokenExpiryMargin)
+		var err error
+		kubeconfigExecPath, err = os.Executable()
+		if err != nil {
+			sklog.Fatalf("Failed to determine executable path: %s", err)
+		}
 	}
 
 	// Gitiles repo.
@@ -155,7 +181,7 @@ func main() {
 	// too much of a delay.
 	liveness := metrics2.NewLiveness(livenessMetric)
 	go util.RepeatCtx(ctx, *interval, func(ctx context.Context) {
-		applyErr := applyConfigs(ctx, repo, *kubectl, *k8sServer, tokenSource, *configSubdir, configFileRegexes, *prune, client)
+		applyErr := applyConfigs(ctx, repo, *kubectl, *k8sServer, kubeconfigExecPath, *configSubdir, configFileRegexes, *prune, client)
 		if applyErr != nil {
 			sklog.Errorf("Failed to apply configs to cluster: %s", applyErr)
 		}
@@ -179,7 +205,7 @@ func main() {
 	httputils.RunHealthCheckServer(*port)
 }
 
-func applyConfigs(ctx context.Context, repo *gitiles.Repo, kubectl, k8sServer string, tokenSource oauth2.TokenSource, configSubdir string, configFileRegexes []*regexp.Regexp, prune bool, client k8s.Client) error {
+func applyConfigs(ctx context.Context, repo *gitiles.Repo, kubectl, k8sServer, kubeconfigExecPath, configSubdir string, configFileRegexes []*regexp.Regexp, prune bool, client k8s.Client) error {
 	// Download the configs from Gitiles instead of maintaining a local Git
 	// checkout, to avoid dealing with Git, persistent checkouts, etc.
 
@@ -263,7 +289,7 @@ func applyConfigs(ctx context.Context, repo *gitiles.Repo, kubectl, k8sServer st
 	// to partially apply configurations in the case of a failure and to alert
 	// on specific components which fail to apply for whatever reason.
 	cmd := []string{kubectl}
-	if tokenSource != nil {
+	if kubeconfigExecPath != "" {
 		// Write the kubeconfig outside of the config dir, so that it is not
 		// applied to the cluster along with the configs.
 		kubeconfigDir, err := os.MkdirTemp("", "kubeconfig")
@@ -271,7 +297,7 @@ func applyConfigs(ctx context.Context, repo *gitiles.Repo, kubectl, k8sServer st
 			return skerr.Wrapf(err, "failed to create kubeconfig dir")
 		}
 		defer util.RemoveAll(kubeconfigDir)
-		kubeconfigPath, err := writeKubeconfig(kubeconfigDir, k8sServer, inClusterCAPath, tokenSource)
+		kubeconfigPath, err := writeKubeconfig(kubeconfigDir, k8sServer, inClusterCAPath, kubeconfigExecPath)
 		if err != nil {
 			return skerr.Wrapf(err, "failed to write kubeconfig")
 		}
@@ -304,18 +330,13 @@ func applyConfigs(ctx context.Context, repo *gitiles.Repo, kubectl, k8sServer st
 }
 
 // writeKubeconfig writes a kubeconfig file to dir which authenticates to the
-// given Kubernetes server using an OAuth2 access token from tokenSource, which
-// the GKE control plane accepts for Google identities. This replaces the
-// "gcloud container clusters get-credentials" + gke-gcloud-auth-plugin flow of
-// the gcr.io/cloud-builders/kubectl wrapper while using the same identity.
-// Returns the path to the kubeconfig file.
-func writeKubeconfig(dir, server, caPath string, tokenSource oauth2.TokenSource) (string, error) {
-	tok, err := tokenSource.Token()
-	if err != nil {
-		return "", skerr.Wrapf(err, "failed to obtain access token")
-	}
-	if tok.AccessToken == "" {
-		return "", skerr.Fmt("obtained an empty access token")
+// given Kubernetes server via a client-go exec credential plugin invoking
+// execPath with --print_exec_credential. This allows kubectl to refresh the
+// pod's Google OAuth2 access token mid-command without gcloud or
+// gke-gcloud-auth-plugin. Returns the path to the kubeconfig file.
+func writeKubeconfig(dir, server, caPath, execPath string) (string, error) {
+	if execPath == "" {
+		return "", skerr.Fmt("execPath is required")
 	}
 	kubeconfig := fmt.Sprintf(`apiVersion: v1
 kind: Config
@@ -327,19 +348,79 @@ clusters:
 users:
 - name: k8s-deployer
   user:
-    token: %q
+    exec:
+      apiVersion: %s
+      command: %q
+      args:
+      - %q
+      interactiveMode: Never
 contexts:
 - name: default
   context:
     cluster: cluster
     user: k8s-deployer
 current-context: default
-`, server, caPath, tok.AccessToken)
+`, server, caPath, clientauthenticationv1.SchemeGroupVersion.String(), execPath, printExecCredentialFlag)
 	kubeconfigPath := filepath.Join(dir, "kubeconfig")
 	if err := os.WriteFile(kubeconfigPath, []byte(kubeconfig), 0600); err != nil {
 		return "", skerr.Wrapf(err, "failed to write %s", kubeconfigPath)
 	}
 	return kubeconfigPath, nil
+}
+
+func runPrintExecCredential(ctx context.Context, w io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ts, err := google.DefaultTokenSource(ctx, cloudPlatformScope)
+	if err != nil {
+		return skerr.Wrapf(err, "failed to create Google token source")
+	}
+	return writeExecCredential(w, ts, time.Now)
+}
+
+func writeExecCredential(w io.Writer, ts oauth2.TokenSource, now func() time.Time) error {
+	tok, err := ts.Token()
+	if err != nil {
+		return skerr.Wrapf(err, "failed to obtain access token")
+	}
+	if tok.AccessToken == "" {
+		return skerr.Fmt("obtained an empty access token")
+	}
+	cred := clientauthenticationv1.ExecCredential{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: clientauthenticationv1.SchemeGroupVersion.String(),
+			Kind:       "ExecCredential",
+		},
+		Status: &clientauthenticationv1.ExecCredentialStatus{
+			Token: tok.AccessToken,
+		},
+	}
+	if !tok.Expiry.IsZero() {
+		exp := execCredentialExpiration(tok.Expiry, now())
+		t := metav1.NewTime(exp.UTC())
+		cred.Status.ExpirationTimestamp = &t
+	}
+	if err := json.NewEncoder(w).Encode(cred); err != nil {
+		return skerr.Wrapf(err, "failed to encode ExecCredential")
+	}
+	return nil
+}
+
+// execCredentialExpiration returns the expirationTimestamp to report to
+// client-go for a token expiring at tokenExpiry. When remaining lifetime is
+// short, it clamps to half the remaining lifetime so client-go still refreshes
+// early without re-executing the plugin on every request.
+func execCredentialExpiration(tokenExpiry, now time.Time) time.Time {
+	remaining := tokenExpiry.Sub(now)
+	if remaining <= 0 {
+		return tokenExpiry
+	}
+	exp := tokenExpiry.Add(-execCredentialExpiryMargin)
+	halfway := now.Add(remaining / 2)
+	if exp.Before(halfway) {
+		return halfway
+	}
+	return exp
 }
 
 func isError(logLine string) bool {
