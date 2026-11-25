@@ -16,6 +16,7 @@ import (
 	"go.skia.org/infra/go/gitauth"
 	"go.skia.org/infra/go/now"
 	"go.skia.org/infra/go/skerr"
+	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/task_driver/go/lib/git_steps"
 	"go.skia.org/infra/task_driver/go/td"
 )
@@ -69,14 +70,27 @@ nextTarget:
 	imageTag := fmt.Sprintf("%s-%s-%s-%s", timestamp, username, commit[:7], "clean")
 
 	if freezeFile != "" {
-		err := td.Do(ctx, td.Props("Check Freeze File"), func(ctx context.Context) error {
+		frozen := false
+		if err := td.Do(ctx, td.Props("Check Freeze File"), func(ctx context.Context) error {
 			if _, err := os.Stat(filepath.Join(checkoutDir, freezeFile)); err == nil {
-				return skerr.Fmt("Freeze file exists: %s", freezeFile)
+				frozen = true
+			} else if !os.IsNotExist(err) {
+				return skerr.Wrap(err)
 			}
 			return nil
-		})
-		if err != nil {
-			return err
+		}); err != nil {
+			return td.FailStep(ctx, err)
+		}
+		if frozen {
+			if err := td.Do(ctx, td.Props(fmt.Sprintf("Freeze file %q exists; skipping build", freezeFile)), func(ctx context.Context) error {
+				sklog.Infof("Freeze file %q exists; skipping build.", freezeFile)
+				return writeBuildImagesJSON(ctx, workspace, &buildImagesJSON{
+					Images: []*SingleImageInfo{},
+				})
+			}); err != nil {
+				return td.FailStep(ctx, err)
+			}
+			return nil
 		}
 	}
 

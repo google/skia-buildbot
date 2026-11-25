@@ -11,8 +11,9 @@ package main
 
 	It also enforces automated freeze procedures: it checks for the existence
 	of a specified freeze file (--freeze-file) in the locally checked-out
-	repository. If the freeze file is present, the build safely aborts early
-	before processing any targets or performing Docker pushes.
+	repository. If the freeze file is present, the build skips building images
+	and writes an empty build-images.json, causing update-references to exit
+	cleanly as a no-op.
 */
 
 import (
@@ -74,7 +75,7 @@ func main() {
 					},
 					&cli.StringFlag{
 						Name:     flagFreezeFile,
-						Usage:    "File path in Gitiles to check. If it exists at the commit, the build aborts.",
+						Usage:    "File path in the repository to check. If it exists at the commit, image building is skipped.",
 						Required: false,
 					},
 					&cli.StringFlag{

@@ -392,6 +392,28 @@ func TestUpdateRefs_NoDiffs_NoCLUploaded(t *testing.T) {
 	require.Empty(t, res.Exceptions)
 }
 
+func TestUpdateRefs_NoImages_ReturnsEarlyWithoutCloning(t *testing.T) {
+	res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+		const gitRepo = "https://skia.googlesource.com/buildbot.git"
+		const email = "louhi-service-account@example.com"
+		workspace := t.TempDir()
+		mockExec, ctx := commandCollectorWithStubbedGit(ctx)
+		ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+		mDocker := mock_docker.NewClient(t)
+
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, "build-images.json"), []byte(`{"images":[]}
+`), 0666))
+
+		err := updateRefs(ctx, mDocker, gitRepo, workspace, email, "", "", "", "")
+		require.NoError(t, err)
+		assert.Empty(t, mockExec.Commands())
+		return nil
+	})
+	require.Empty(t, res.Errors)
+	require.Empty(t, res.Exceptions)
+}
+
 func assertFileMatches(t *testing.T, fpath string, expectedMode os.FileMode, expectedContents string) {
 	stat, err := os.Stat(fpath)
 	// The "other" mode mids aren't preserved on all platforms - probably related to umask.

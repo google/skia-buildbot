@@ -21,6 +21,7 @@ go_library(
         "//go/httputils",
         "//go/now",
         "//go/skerr",
+        "//go/sklog",
         "//go/util",
         "//go/vfs",
         "//task_driver/go/lib/git_steps",

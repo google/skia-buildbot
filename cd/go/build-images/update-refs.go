@@ -24,6 +24,7 @@ import (
 	"go.skia.org/infra/go/gitauth"
 	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
+	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/vfs"
 	"go.skia.org/infra/task_driver/go/lib/git_steps"
 	"go.skia.org/infra/task_driver/go/td"
@@ -32,6 +33,18 @@ import (
 func updateRefs(ctx context.Context, dockerClient docker.Client, repo, workspace, email, louhiPubsubProject, executionID, srcRepo, srcCommit string) error {
 	ctx = td.StartStep(ctx, td.Props("Update References"))
 	defer td.EndStep(ctx)
+
+	// Read the information about the images we built.
+	imageInfo, err := readBuildImagesJSON(ctx, workspace)
+	if err != nil {
+		return td.FailStep(ctx, err)
+	}
+	if len(imageInfo.Images) == 0 {
+		return td.Do(ctx, td.Props("No images were built; skipping reference updates"), func(ctx context.Context) error {
+			sklog.Info("No images were built; skipping reference updates.")
+			return nil
+		})
+	}
 
 	// Initialize git authentication.
 	ts, err := git_steps.Init(ctx, true)
@@ -68,12 +81,6 @@ func updateRefs(ctx context.Context, dockerClient docker.Client, repo, workspace
 		} else {
 			return td.FailStep(ctx, err)
 		}
-	}
-
-	// Read the information about the images we built.
-	imageInfo, err := readBuildImagesJSON(ctx, workspace)
-	if err != nil {
-		return td.FailStep(ctx, err)
 	}
 
 	// Find-and-replace each of the image references.

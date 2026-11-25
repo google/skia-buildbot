@@ -376,39 +376,39 @@ func assertFileDoesNotExist(t *testing.T, f string) {
 	assert.True(t, os.IsNotExist(err))
 }
 
-func TestBuild_SingleTarget_FreezeFileExists_ExitsEarly(t *testing.T) {
+func testBuildFreezeFile(t *testing.T, freezeFile string, onCheckout func(dir string) error, expectErr bool, extraCommands [][]string, expectedJSON string) {
+	t.Helper()
 	res := td.RunTestSteps(t, false, func(ctx context.Context) error {
-		// Use a fixed, arbitrary time for one of the Docker tags
 		ctx = context.WithValue(ctx, now.ContextKey, time.Date(2023, time.July, 1, 2, 3, 4, 0, time.UTC))
 		ctx = auth_steps.WithTokenSource(ctx, FakeTokenSource(time.Date(2023, time.July, 1, 2, 33, 4, 0, time.UTC)))
 
-		const freezeFileName = "freeze.txt"
-		mock, ctx := commandCollectorWithStubbedGit(ctx, gitMatcher(func(cmd *exec.Command) error {
-			if len(cmd.Args) > 0 && cmd.Args[0] == "checkout" {
-				// write the freeze file to simulate its existence
-				if err := os.WriteFile(filepath.Join(cmd.Dir, freezeFileName), []byte("frozen"), 0644); err != nil {
-					return err
+		var matchers []commandMatcher
+		if onCheckout != nil {
+			matchers = append(matchers, gitMatcher(func(cmd *exec.Command) error {
+				if len(cmd.Args) > 0 && cmd.Args[0] == "checkout" {
+					return onCheckout(cmd.Dir)
 				}
-			}
-			return nil
-		}))
+				return nil
+			}))
+		}
+		mock, ctx := commandCollectorWithStubbedGit(ctx, matchers...)
 		ctx = td.WithExecRunFn(ctx, mock.Run)
 
-		// Arbitrary data that closely mirrors reality
 		const gitRepo = "https://skia.googlesource.com/buildbot.git"
 		const gitCommit = "aabbccddeeff00112233445566778899aabbccdd"
 		workspace := t.TempDir()
 		const username = "louhi"
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
-		var extraArgs []string
 
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, freezeFileName)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "Freeze file exists: "+freezeFileName)
+		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, nil, freezeFile)
+		if expectErr {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
 
-		executedCommands := mock.Commands()
-		testutils.AssertCommandsMatch(t, [][]string{
+		expectedCommands := [][]string{
 			{fakeGitPath, "--version"},
 			{fakeGitPath, "config", "--global", "http.cookiefile", "/tmp/.gitcookies"},
 			{fakeGitPath, "config", "--global", "user.email", email},
@@ -419,13 +419,50 @@ func TestBuild_SingleTarget_FreezeFileExists_ExitsEarly(t *testing.T) {
 			{fakeGitPath, "remote", "add", "origin", gitRepo},
 			{fakeGitPath, "fetch", "--depth=1", "origin", gitCommit},
 			{fakeGitPath, "checkout", "FETCH_HEAD"},
-		}, executedCommands)
+		}
+		expectedCommands = append(expectedCommands, extraCommands...)
+		testutils.AssertCommandsMatch(t, expectedCommands, mock.Commands())
 
-		assertFileDoesNotExist(t, filepath.Join(workspace, "build-images.json"))
+		jsonPath := filepath.Join(workspace, "build-images.json")
+		if expectedJSON == "" {
+			assertFileDoesNotExist(t, jsonPath)
+		} else {
+			contents, err := os.ReadFile(jsonPath)
+			require.NoError(t, err)
+			assert.Equal(t, expectedJSON, string(contents))
+		}
 		return nil
 	})
 	require.Empty(t, res.Errors)
 	require.Empty(t, res.Exceptions)
+}
+
+func TestBuild_SingleTarget_FreezeFileExists_ExitsEarly(t *testing.T) {
+	const freezeFileName = "freeze.txt"
+	testBuildFreezeFile(t, freezeFileName, func(dir string) error {
+		return os.WriteFile(filepath.Join(dir, freezeFileName), []byte("frozen"), 0644)
+	}, false, nil, `{"images":[]}
+`)
+}
+
+func TestBuild_SingleTarget_FreezeFileDoesNotExist_BuildsNormally(t *testing.T) {
+	testBuildFreezeFile(t, "perf/FREEZELOCK", nil, false, [][]string{
+		{"bazelisk", "run", "//skfe:skfe_container"},
+		{"docker", "tag", "gcr.io/skia-public/envoy_skia_org:latest",
+			"louhi_ws/gcr.io/skia-public/envoy_skia_org:2023-07-01T02_03_04Z-louhi-aabbccd-clean"},
+		{"docker", "tag", "gcr.io/skia-public/envoy_skia_org:latest",
+			"louhi_ws/gcr.io/skia-public/envoy_skia_org:git-aabbccddeeff00112233445566778899aabbccdd"},
+		{"docker", "tag", "gcr.io/skia-public/envoy_skia_org:latest",
+			"louhi_ws/gcr.io/skia-public/envoy_skia_org:latest"},
+	}, `{"images":[{"image":"gcr.io/skia-public/envoy_skia_org","tag":"2023-07-01T02_03_04Z-louhi-aabbccd-clean"}]}
+`)
+}
+
+func TestBuild_SingleTarget_FreezeFileStatErrorCausesFailure(t *testing.T) {
+	testBuildFreezeFile(t, "perf/FREEZELOCK", func(dir string) error {
+		// Create a regular file at "perf" so statting "perf/FREEZELOCK" fails with ENOTDIR.
+		return os.WriteFile(filepath.Join(dir, "perf"), []byte("not a dir"), 0644)
+	}, true, nil, "")
 }
 
 func TestBuild_MultipleExtraArgs_PreservedInOrder(t *testing.T) {
