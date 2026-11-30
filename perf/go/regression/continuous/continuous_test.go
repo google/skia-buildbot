@@ -7,6 +7,7 @@ package continuous
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ import (
 	"go.skia.org/infra/perf/go/stepfit"
 	"go.skia.org/infra/perf/go/types"
 	"go.skia.org/infra/perf/go/ui/frame"
+	"go.skia.org/infra/perf/go/urlprovider"
 	"golang.org/x/exp/slices"
 )
 
@@ -250,6 +252,7 @@ func createArgsForReportRegressions(t *testing.T) (*Continuous, *regression.Regr
 		flags:             f,
 		current:           &alerts.Alert{},
 		regressionCounter: metrics2.GetCounter("continuous_regression_found"),
+		urlProvider:       *urlprovider.New(pg),
 	}
 
 	allMocks := allMocks{
@@ -723,4 +726,65 @@ func TestRunContinuousClusteringIteration_ConfigsCounterIsCumulative(t *testing.
 	assert.Equal(t, int64(4), configsCounter.Get()-configsBefore)
 	assert.Equal(t, int64(2), iterationsCounter.Get()-iterationsBefore)
 	assert.Equal(t, int64(2), runsCounter.Get()-runsBefore)
+}
+
+// findTimerSampleCount returns the number of observations of the given timer
+// summary with all the given labels, and whether it was found.
+func findTimerSampleCount(t *testing.T, name string, labels map[string]string) (uint64, bool) {
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+	metrics:
+		for _, m := range mf.GetMetric() {
+			got := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				got[lp.GetName()] = lp.GetValue()
+			}
+			for k, v := range labels {
+				if got[k] != v {
+					continue metrics
+				}
+			}
+			return m.GetSummary().GetSampleCount(), true
+		}
+	}
+	return 0, false
+}
+
+func TestProcessAlertConfigForTraces_LatencyTimerLabels(t *testing.T) {
+	originalConfig := config.Config
+	config.Config = &config.InstanceConfig{}
+	defer func() { config.Config = originalConfig }()
+
+	for _, recursive := range []bool{true, false} {
+		t.Run(fmt.Sprintf("recursive=%v", recursive), func(t *testing.T) {
+			c, _, _, _, allMocks := createArgsForReportRegressions(t)
+			c.instanceConfig.AnomalyConfig.UseRecursiveLoader = recursive
+			c.flags.NumContinuous = 10
+			allMocks.dataFrameBuilder.On("NewNFromKeysRecursive", testutils.AnyContext, mock.Anything, mock.Anything, int32(10), mock.Anything, true).Return(dataframe.NewEmpty(), nil).Maybe()
+			allMocks.dataFrameBuilder.On("NumMatches", testutils.AnyContext, mock.Anything).Return(int64(0), nil).Maybe()
+			allMocks.dataFrameBuilder.On("NewNFromQuery", testutils.AnyContext, mock.Anything, mock.Anything, int32(10), mock.Anything).Return(dataframe.NewEmpty(), nil).Maybe()
+
+			displayName := fmt.Sprintf("latency-labels-recursive-%v", recursive)
+			alertConfig := alerts.Alert{
+				DisplayName:      displayName,
+				IDAsString:       "777",
+				SubscriptionName: "latency-labels-sub",
+			}
+			labels := map[string]string{"alert": displayName, "alert_id": "777", "sub_name": "latency-labels-sub"}
+			before, _ := findTimerSampleCount(t, "timer_perf_continuous_process_alert_config_for_traces_latency_ns", labels)
+
+			err := c.ProcessAlertConfigForTraces(context.Background(), alertConfig, []string{",arch=x86,config=8888,"}, nil, nil, false, false)
+			// The data frame builder returns empty data frames, so detection
+			// finds nothing and both paths must succeed.
+			require.NoError(t, err)
+
+			after, found := findTimerSampleCount(t, "timer_perf_continuous_process_alert_config_for_traces_latency_ns", labels)
+			require.True(t, found, "latency timer not recorded with alert=display name, alert_id and sub_name labels")
+			assert.Equal(t, uint64(1), after-before)
+		})
+	}
 }

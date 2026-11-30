@@ -28,9 +28,11 @@ go_test(
     srcs = ["anomaly_backfill_test.go"],
     embed = [":backfill"],
     deps = [
+        "//go/metrics2",
         "//go/skerr",
         "//perf/go/alerts/mock",
         "//perf/go/regression",
+        "@com_github_prometheus_client_golang//prometheus",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_pubsub//:pubsub",

@@ -79,28 +79,10 @@ func (l *Listener) Run(ctx context.Context) {
 		defer cancel()
 
 		alertID, shouldAck, err := l.processBackfillMessage(timeoutCtx, msg)
-		alertIDStr := ""
-		if alertID != 0 {
-			alertIDStr = strconv.FormatInt(alertID, 10)
-		}
-		tags := map[string]string{"alertid": alertIDStr}
-
-		runsTotal := metrics2.GetCounter("perf_backfill_runs_total", tags)
-		failureTotal := metrics2.GetCounter("perf_backfill_failure_total", tags)
-		errorsTotal := metrics2.GetCounter("perf_backfill_errors_total", tags)
-		successTotal := metrics2.GetCounter("perf_backfill_success_total", tags)
-
-		if alertID != 0 {
-			runsTotal.Inc(1)
-		}
+		recordBackfillResult(alertID, err)
 
 		if err != nil {
 			sklog.Errorf("Failed to process backfill message %s (Data: %s): %s", msg.ID, string(msg.Data), err)
-			if alertID != 0 {
-				failureTotal.Inc(1)
-				errCount := int64(regression.CountErrors([]error{err}))
-				errorsTotal.Inc(errCount)
-			}
 			if shouldAck {
 				sklog.Warningf("Acking unprocessable message %s to avoid infinite retry.", msg.ID)
 				msg.Ack()
@@ -108,9 +90,6 @@ func (l *Listener) Run(ctx context.Context) {
 				msg.Nack()
 			}
 		} else {
-			if alertID != 0 {
-				successTotal.Inc(1)
-			}
 			msg.Ack()
 		}
 	})
@@ -198,4 +177,31 @@ func (l *Listener) processSingleAlertBackfill(ctx context.Context, cfg *alerts.A
 	}
 
 	return l.processor.ProcessAlertConfigForTraces(ctx, *cfg, keys, nil, &domain, !req.SendNotifications, true)
+}
+
+// recordBackfillResult records the outcome of one backfill message in the
+// perf_backfill_* counters. Messages without an alert ID (e.g. undecodable
+// ones) aren't recorded, and no series is created for them.
+func recordBackfillResult(alertID int64, err error) {
+	if alertID == 0 {
+		return
+	}
+	tags := backfillMetricTags(alertID)
+	metrics2.GetCounter("perf_backfill_runs_total", tags).Inc(1)
+	if err != nil {
+		metrics2.GetCounter("perf_backfill_failure_total", tags).Inc(1)
+		metrics2.GetCounter("perf_backfill_errors_total", tags).Inc(int64(regression.CountErrors([]error{err})))
+		return
+	}
+	metrics2.GetCounter("perf_backfill_success_total", tags).Inc(1)
+}
+
+// backfillMetricTags returns the labels of the perf_backfill_* metrics. The
+// alert ID uses the "alert_id" label, like the perf_clustering_* metrics.
+func backfillMetricTags(alertID int64) map[string]string {
+	alertIDStr := ""
+	if alertID != 0 {
+		alertIDStr = strconv.FormatInt(alertID, 10)
+	}
+	return map[string]string{"alert_id": alertIDStr}
 }

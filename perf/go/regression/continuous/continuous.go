@@ -599,6 +599,23 @@ func (c *Continuous) RunEventDrivenClustering(parentCtx context.Context) {
 	}
 }
 
+// processAlertConfigForTracesLatencyMetric times processing an alert config
+// for the traces of an ingestion event: one observation per chunk of traces,
+// or one per event when the recursive loader is used.
+const processAlertConfigForTracesLatencyMetric = "perf_continuous_process_alert_config_for_traces_latency"
+
+// processAlertConfigForTracesLatencyTags returns the labels of
+// processAlertConfigForTracesLatencyMetric. "alert" holds the alert's display
+// name, as in the perf_clustering_* and perf_continuous_traces_processed
+// metrics, so they can be joined.
+func processAlertConfigForTracesLatencyTags(alertConfig alerts.Alert) map[string]string {
+	return map[string]string{
+		"alert":    alertConfig.DisplayName,
+		"alert_id": alertConfig.IDAsString,
+		"sub_name": alertConfig.SubscriptionName,
+	}
+}
+
 // ProcessAlertConfigForTraces runs the alert config on a specific set of trace IDs
 func (c *Continuous) ProcessAlertConfigForTraces(ctx context.Context, alertConfig alerts.Alert, traceIds []string, dfProvider *dfiter.DfProvider, domain *types.Domain, skipNotifications bool, failFast bool) error {
 	ctx, span := trace.StartSpan(ctx, "regression.continuous.ProcessAlertConfigForTraces")
@@ -616,7 +633,10 @@ func (c *Continuous) ProcessAlertConfigForTraces(ctx context.Context, alertConfi
 		}
 	}
 
+	latencyTags := processAlertConfigForTracesLatencyTags(alertConfig)
 	if c.instanceConfig.AnomalyConfig.UseRecursiveLoader {
+		latencyTimer := metrics2.NewTimer(processAlertConfigForTracesLatencyMetric, latencyTags)
+		defer latencyTimer.Stop()
 		if err := c.ProcessAlertConfigForTraceIDs(ctx, &alertConfig, doNotOverrideQuery, dfProvider, domain, skipNotifications, traceIds); err != nil {
 			return skerr.Wrapf(err, "ProcessAlertConfig failed")
 		}
@@ -640,7 +660,7 @@ func (c *Continuous) ProcessAlertConfigForTraces(ctx context.Context, alertConfi
 	}
 
 	err := util.ChunkIterParallelPool(ctx, len(traceIds), processAlertConfigForTracesChunkSize, processAlertConfigForTracesWorkerCount, func(ctx context.Context, startIdx, endIdx int) error {
-		defer metrics2.NewTimer("perf_continuous_process_alert_config_for_traces_latency", map[string]string{"alert": alertConfig.SubscriptionName}).Stop()
+		defer metrics2.NewTimer(processAlertConfigForTracesLatencyMetric, latencyTags).Stop()
 		if config.Config.Experiments.DfIterTraceSlicer {
 			paramset := paramtools.NewParamSet()
 			for _, traceId := range traceIds[startIdx:endIdx] {
