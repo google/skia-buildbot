@@ -6,6 +6,7 @@
 package internal
 
 import (
+	"errors"
 	"net"
 	"testing"
 
@@ -37,6 +38,8 @@ func TestProcessCulprit_HappyPath_ShouldInvokeCulpritService(t *testing.T) {
 	addr, service, cleanup := setupCulpritService(t)
 	defer cleanup()
 	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
 	env := testSuite.NewTestWorkflowEnvironment()
 	csa := &CulpritServiceActivity{insecureConn: true}
 	env.RegisterActivity(csa)
@@ -93,6 +96,7 @@ func TestProcessCulprit_HappyPath_ShouldInvokeCulpritService(t *testing.T) {
 	require.Equal(t, resp.CulpritIds, mockCulpritIds)
 	require.Equal(t, resp.IssueIds, mockIssueIds)
 	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(anomalyGroupCulpritFoundMetric, nil))
 }
 
 func TestProcessCulprit_HappyPath_InvalidCulpritRepo(t *testing.T) {
@@ -161,4 +165,34 @@ func TestParsePinpointCommit_EmptyHash(t *testing.T) {
 	_, err := ParsePinpointCommit(pinpoint_commit)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Empty values parsed")
+}
+
+func TestProcessCulprit_PersistCulpritFails_DoesNotCountCulprit(t *testing.T) {
+	addr, service, cleanup := setupCulpritService(t)
+	defer cleanup()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
+	env := testSuite.NewTestWorkflowEnvironment()
+	csa := &CulpritServiceActivity{insecureConn: true}
+	env.RegisterActivity(csa)
+	// Fail fast instead of retrying the activity until it times out.
+	env.OnActivity(csa.PeristCulprit, mock.Anything, mock.Anything, mock.Anything).
+		Return(nil, errors.New("persist failed"))
+
+	env.ExecuteWorkflow(ProcessCulpritWorkflow, &workflows.ProcessCulpritParam{
+		CulpritServiceUrl: addr,
+		Commits: []*pinpoint_proto.Commit{
+			{
+				GitHash:    "123",
+				Repository: "https://chromium.googlesource.com/chromium/src.git",
+			},
+		},
+		AnomalyGroupId: "111",
+	})
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.Error(t, env.GetWorkflowError())
+	service.AssertNotCalled(t, "NotifyUserOfCulprit", mock.Anything, mock.Anything)
+	require.Equal(t, int64(0), metrics.count(anomalyGroupCulpritFoundMetric, nil))
 }

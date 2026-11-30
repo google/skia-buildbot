@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"go.skia.org/infra/go/metrics2"
 	"go.skia.org/infra/go/skerr"
 	ag_pb "go.skia.org/infra/perf/go/anomalygroup/proto/v1"
 	b_pb "go.skia.org/infra/perf/go/autobisection/proto/v1"
@@ -110,7 +109,7 @@ func MaybeTriggerBisectionWorkflow(
 	case ag_pb.GroupActionType_REPORT:
 		return processAnomaliesAsReporting(ctx, input)
 	case ag_pb.GroupActionType_NOACTION:
-		metrics2.GetCounter("anomalygroup_ignored").Inc(1)
+		incWorkflowCounter(ctx, anomalyGroupIgnoredMetric, nil)
 		return nil, nil
 	default:
 		return nil, skerr.Fmt(
@@ -179,7 +178,7 @@ func processAnomaliesAsBisection(
 		return nil, err
 	}
 
-	metrics2.GetCounter("anomalygroup_bisected").Inc(1)
+	incWorkflowCounter(ctx, anomalyGroupBisectedMetric, nil)
 	return &workflows.MaybeTriggerBisectionResult{
 		JobId: jobId,
 	}, nil
@@ -235,7 +234,7 @@ func processAnomaliesAsReporting(
 		}
 	}
 
-	metrics2.GetCounter("anomalygroup_reported").Inc(1)
+	incWorkflowCounter(ctx, anomalyGroupReportedMetric, nil)
 	return &workflows.MaybeTriggerBisectionResult{}, nil
 }
 

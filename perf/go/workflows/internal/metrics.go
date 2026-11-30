@@ -1,0 +1,45 @@
+// Copyright 2026 Google LLC
+//
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+package internal
+
+import (
+	"go.temporal.io/sdk/workflow"
+)
+
+// Names of the metrics emitted from workflow code.
+const (
+	// anomalyGroupIgnoredMetric counts groups whose action is NOACTION.
+	anomalyGroupIgnoredMetric = "anomalygroup_ignored"
+
+	// anomalyGroupReportedMetric counts groups for which a bug was filed.
+	anomalyGroupReportedMetric = "anomalygroup_reported"
+
+	// anomalyGroupBisectedMetric counts groups whose bisection completed and
+	// was post-processed.
+	anomalyGroupBisectedMetric = "anomalygroup_bisected"
+
+	// anomalyGroupCulpritFoundMetric counts bisections whose culprits were
+	// persisted.
+	anomalyGroupCulpritFoundMetric = "anomalygroup_culprit_found"
+)
+
+// incWorkflowCounter increments the counter with the given name by one.
+//
+// Counters in workflow code must go through workflow.GetMetricsHandler instead
+// of metrics2. Temporal re-executes workflow code when it replays a
+// workflow's history (e.g. after a worker restart or a sticky cache eviction),
+// so incrementing a metrics2 counter directly counts the same event again on
+// every replay. The handler returned by workflow.GetMetricsHandler is replay
+// aware and drops metrics while replaying. In production the worker bridges
+// this handler to metrics2 (see //temporal/go/metrics), so the metric names
+// are unchanged; the SDK adds a workflow_type label.
+func incWorkflowCounter(ctx workflow.Context, name string, tags map[string]string) {
+	h := workflow.GetMetricsHandler(ctx)
+	if len(tags) > 0 {
+		h = h.WithTags(tags)
+	}
+	h.Counter(name).Inc(1)
+}

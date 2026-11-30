@@ -8,7 +8,6 @@ package internal
 import (
 	"strings"
 
-	"go.skia.org/infra/go/metrics2"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	culprit_proto "go.skia.org/infra/perf/go/culprit/proto/v1"
@@ -26,7 +25,6 @@ func ProcessCulpritWorkflow(ctx workflow.Context, input *workflows.ProcessCulpri
 	var err error
 	var csa CulpritServiceActivity
 
-	metrics2.GetCounter("anomalygroup_culprit_found").Inc(1)
 	commits, err := convertPinpointCommits(input.Commits)
 	if err != nil {
 		return nil, err
@@ -37,6 +35,8 @@ func ProcessCulpritWorkflow(ctx workflow.Context, input *workflows.ProcessCulpri
 	}).Get(ctx, &resp1); err != nil {
 		return nil, err
 	}
+	// Count the culprit only once it has been persisted.
+	incWorkflowCounter(ctx, anomalyGroupCulpritFoundMetric, nil)
 	if err = workflow.ExecuteActivity(ctx, csa.NotifyUserOfCulprit, input.CulpritServiceUrl, &culprit_proto.NotifyUserOfCulpritRequest{
 		CulpritIds:     resp1.CulpritIds,
 		AnomalyGroupId: input.AnomalyGroupId}).Get(ctx, &resp2); err != nil {

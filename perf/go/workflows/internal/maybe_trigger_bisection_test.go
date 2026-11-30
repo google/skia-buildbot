@@ -68,6 +68,8 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath(t *testing.T) {
 	c_addr, _, c_cleanup := setupCulpritService(t)
 	defer c_cleanup()
 	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
 	env := testSuite.NewTestWorkflowEnvironment()
 	agsa := &AnomalyGroupServiceActivity{insecureConn: true}
 	gsa := &GerritServiceActivity{insecureConn: true}
@@ -145,6 +147,10 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath(t *testing.T) {
 	var resp *workflows.MaybeTriggerBisectionResult
 	require.NoError(t, env.GetWorkflowResult(&resp))
 	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(anomalyGroupBisectedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupCulpritFoundMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupIgnoredMetric, nil))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_ParseChartStat(t *testing.T) {
@@ -242,6 +248,8 @@ func TestMaybeTriggerBisection_GroupActionReport_HappyPath(t *testing.T) {
 	c_addr, c_server, c_cleanup := setupCulpritService(t)
 	defer c_cleanup()
 	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
 	env := testSuite.NewTestWorkflowEnvironment()
 	agsa := &AnomalyGroupServiceActivity{insecureConn: true}
 	gsa := &GerritServiceActivity{insecureConn: true}
@@ -348,6 +356,9 @@ func TestMaybeTriggerBisection_GroupActionReport_HappyPath(t *testing.T) {
 	var resp *workflows.MaybeTriggerBisectionResult
 	require.NoError(t, env.GetWorkflowResult(&resp))
 	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(anomalyGroupReportedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupIgnoredMetric, nil))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_BisectionNotAllowed(t *testing.T) {
@@ -358,6 +369,8 @@ func TestMaybeTriggerBisection_GroupActionBisect_BisectionNotAllowed(t *testing.
 	c_addr, c_server, c_cleanup := setupCulpritService(t)
 	defer c_cleanup()
 	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
 	env := testSuite.NewTestWorkflowEnvironment()
 	agsa := &AnomalyGroupServiceActivity{insecureConn: true}
 	gsa := &GerritServiceActivity{insecureConn: true}
@@ -465,6 +478,8 @@ func TestMaybeTriggerBisection_GroupActionBisect_BisectionNotAllowed(t *testing.
 	var resp *workflows.MaybeTriggerBisectionResult
 	require.NoError(t, env.GetWorkflowResult(&resp))
 	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(anomalyGroupReportedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_StoryNameUpdate(t *testing.T) {
@@ -936,6 +951,8 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_WithCulprits(t *testi
 	c_addr, c_server, c_cleanup := setupCulpritService(t)
 	defer c_cleanup()
 	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
 	env := testSuite.NewTestWorkflowEnvironment()
 	agsa := &AnomalyGroupServiceActivity{insecureConn: true}
 	gsa := &GerritServiceActivity{insecureConn: true}
@@ -1034,4 +1051,41 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_WithCulprits(t *testi
 	require.NoError(t, env.GetWorkflowResult(&resp))
 	require.Equal(t, "bisectionId", resp.JobId)
 	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(anomalyGroupBisectedMetric, nil))
+	require.Equal(t, int64(1), metrics.count(anomalyGroupCulpritFoundMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
+}
+
+func TestMaybeTriggerBisection_GroupActionNoAction_CountsIgnoredGroup(t *testing.T) {
+	ag_addr, ag_server, ag_cleanup := setupAnomalyGroupService(t)
+	defer ag_cleanup()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
+	env := testSuite.NewTestWorkflowEnvironment()
+	env.RegisterActivity(&AnomalyGroupServiceActivity{insecureConn: true})
+
+	anomalyGroupId := "group_id1"
+	ag_server.On("LoadAnomalyGroupByID", mock.Anything, &anomalygroup_proto.LoadAnomalyGroupByIDRequest{
+		AnomalyGroupId: anomalyGroupId}).
+		Return(
+			&anomalygroup_proto.LoadAnomalyGroupByIDResponse{
+				AnomalyGroup: &anomalygroup_proto.AnomalyGroup{
+					GroupId:     anomalyGroupId,
+					GroupAction: anomalygroup_proto.GroupActionType_NOACTION,
+					AnomalyIds:  []string{"anomaly1"},
+				},
+			}, nil)
+
+	env.ExecuteWorkflow(MaybeTriggerBisectionWorkflow, &workflows.MaybeTriggerBisectionParam{
+		AnomalyGroupServiceUrl: ag_addr,
+		AnomalyGroupId:         anomalyGroupId,
+	})
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(anomalyGroupIgnoredMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
 }
