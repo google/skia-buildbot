@@ -36,7 +36,7 @@ func ProcessCulpritWorkflow(ctx workflow.Context, input *workflows.ProcessCulpri
 		return nil, err
 	}
 	// Count the culprit only once it has been persisted.
-	incWorkflowCounter(ctx, anomalyGroupCulpritFoundMetric, nil)
+	incWorkflowCounter(ctx, anomalyGroupCulpritFoundMetric, subscriptionTags(input.SubscriptionName))
 	if err = workflow.ExecuteActivity(ctx, csa.NotifyUserOfCulprit, input.CulpritServiceUrl, &culprit_proto.NotifyUserOfCulpritRequest{
 		CulpritIds:     resp1.CulpritIds,
 		AnomalyGroupId: input.AnomalyGroupId}).Get(ctx, &resp2); err != nil {

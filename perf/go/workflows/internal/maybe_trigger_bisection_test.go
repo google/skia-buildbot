@@ -269,9 +269,10 @@ func TestMaybeTriggerBisection_GroupActionReport_HappyPath(t *testing.T) {
 		Return(
 			&anomalygroup_proto.LoadAnomalyGroupByIDResponse{
 				AnomalyGroup: &anomalygroup_proto.AnomalyGroup{
-					GroupId:     anomalyGroupId,
-					GroupAction: anomalygroup_proto.GroupActionType_REPORT,
-					AnomalyIds:  mockAnomalyIds,
+					GroupId:         anomalyGroupId,
+					GroupAction:     anomalygroup_proto.GroupActionType_REPORT,
+					SubsciptionName: "sheriff-y",
+					AnomalyIds:      mockAnomalyIds,
 				},
 			}, nil)
 	mockAnomalies := []*anomalygroup_proto.Anomaly{
@@ -361,6 +362,7 @@ func TestMaybeTriggerBisection_GroupActionReport_HappyPath(t *testing.T) {
 	require.Equal(t, int64(1), metrics.count(anomalyGroupReportedMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupIgnoredMetric, nil))
+	require.Equal(t, int64(1), metrics.count(anomalyGroupReportedMetric, map[string]string{"sub_name": "sheriff-y"}))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_BisectionNotAllowed(t *testing.T) {
@@ -988,9 +990,10 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_WithCulprits(t *testi
 		Return(
 			&anomalygroup_proto.LoadAnomalyGroupByIDResponse{
 				AnomalyGroup: &anomalygroup_proto.AnomalyGroup{
-					GroupId:     anomalyGroupId,
-					GroupAction: anomalygroup_proto.GroupActionType_BISECT,
-					AnomalyIds:  mockAnomalyIds,
+					GroupId:         anomalyGroupId,
+					GroupAction:     anomalygroup_proto.GroupActionType_BISECT,
+					SubsciptionName: "sheriff-x",
+					AnomalyIds:      mockAnomalyIds,
 				},
 			}, nil)
 	ag_server.On("FindTopAnomalies", mock.Anything, &anomalygroup_proto.FindTopAnomaliesRequest{
@@ -1059,6 +1062,16 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_WithCulprits(t *testi
 	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
 	require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"status": "FOUND_CULPRITS", "job_status": "completed"}))
 	require.Equal(t, int64(0), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
+	// Every workflow counter is labeled with the group's subscription.
+	sub := map[string]string{"sub_name": "sheriff-x"}
+	require.Equal(t, int64(1), metrics.count(anomalyGroupBisectedMetric, sub))
+	require.Equal(t, int64(1), metrics.count(anomalyGroupCulpritFoundMetric, sub))
+	require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"sub_name": "sheriff-x", "status": "FOUND_CULPRITS", "job_status": "completed"}))
+	for _, name := range []string{anomalyGroupBisectedMetric, anomalyGroupCulpritFoundMetric, autobisectionResultMetric} {
+		for _, tags := range metrics.tagSets(name) {
+			require.Equal(t, "sheriff-x", tags["sub_name"], name)
+		}
+	}
 }
 
 func TestMaybeTriggerBisection_GroupActionNoAction_CountsIgnoredGroup(t *testing.T) {
@@ -1076,9 +1089,10 @@ func TestMaybeTriggerBisection_GroupActionNoAction_CountsIgnoredGroup(t *testing
 		Return(
 			&anomalygroup_proto.LoadAnomalyGroupByIDResponse{
 				AnomalyGroup: &anomalygroup_proto.AnomalyGroup{
-					GroupId:     anomalyGroupId,
-					GroupAction: anomalygroup_proto.GroupActionType_NOACTION,
-					AnomalyIds:  []string{"anomaly1"},
+					GroupId:         anomalyGroupId,
+					GroupAction:     anomalygroup_proto.GroupActionType_NOACTION,
+					SubsciptionName: "sheriff-z",
+					AnomalyIds:      []string{"anomaly1"},
 				},
 			}, nil)
 
@@ -1093,6 +1107,7 @@ func TestMaybeTriggerBisection_GroupActionNoAction_CountsIgnoredGroup(t *testing
 	require.Equal(t, int64(1), metrics.count(anomalyGroupIgnoredMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
+	require.Equal(t, int64(1), metrics.count(anomalyGroupIgnoredMetric, map[string]string{"sub_name": "sheriff-z"}))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_NoCulpritFound_CountsResult(t *testing.T) {
@@ -1205,7 +1220,7 @@ func TestMaybeTriggerBisection_GroupActionBisect_NoCulpritFound_CountsResult(t *
 // processBisectJobResults on its own.
 func runProcessBisectJobResults(ctx workflow.Context, jobState *pinpoint.FetchJobStateResponse) error {
 	ctx = workflow.WithActivityOptions(ctx, regularActivityOptions)
-	return processBisectJobResults(ctx, jobState, &anomalygroup_proto.Anomaly{Id: "anomaly1"}, "group_id1", "unused-url", nil)
+	return processBisectJobResults(ctx, jobState, &anomalygroup_proto.Anomaly{Id: "anomaly1"}, "group_id1", "unused-url", nil, "sheriff-w")
 }
 
 func TestProcessBisectJobResults_FailedAndCancelledJobs_AreLabeledByJobStatus(t *testing.T) {
@@ -1228,7 +1243,7 @@ func TestProcessBisectJobResults_FailedAndCancelledJobs_AreLabeledByJobStatus(t 
 			require.True(t, env.IsWorkflowCompleted())
 			require.NoError(t, env.GetWorkflowError())
 			want := map[string]string{"failed": "failed", "Cancelled": "cancelled", "something-new": "other"}[status]
-			require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": want}))
+			require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"sub_name": "sheriff-w", "status": "INSIGNIFICANT", "job_status": want}))
 			require.Equal(t, int64(0), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
 		})
 	}

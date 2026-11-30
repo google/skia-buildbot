@@ -26,6 +26,9 @@ type ProcessCulpritParam struct {
 	CulpritServiceUrl string
 	Commits           []*pinpoint_proto.Commit
 	AnomalyGroupId    string
+	// SubscriptionName is the anomaly group's subscription, used to label
+	// metrics. Empty for workflows started before it was added.
+	SubscriptionName string
 }
 
 type ProcessCulpritResult struct {

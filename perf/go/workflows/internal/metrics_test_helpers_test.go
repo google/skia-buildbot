@@ -20,14 +20,21 @@ import (
 type countingMetricsHandler struct {
 	tags   map[string]string
 	mu     *sync.Mutex
-	counts map[string]int64
+	counts map[string]*countedMetric
+}
+
+// countedMetric is the value of one counter with one set of tags.
+type countedMetric struct {
+	name  string
+	tags  map[string]string
+	value int64
 }
 
 func newCountingMetricsHandler() *countingMetricsHandler {
 	return &countingMetricsHandler{
 		tags:   map[string]string{},
 		mu:     &sync.Mutex{},
-		counts: map[string]int64{},
+		counts: map[string]*countedMetric{},
 	}
 }
 
@@ -55,10 +62,14 @@ func (h *countingMetricsHandler) WithTags(tags map[string]string) client.Metrics
 // Counter implements client.MetricsHandler.
 func (h *countingMetricsHandler) Counter(name string) client.MetricsCounter {
 	key := metricKey(name, h.tags)
+	tags := maps.Clone(h.tags)
 	return counterFunc(func(d int64) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		h.counts[key] += d
+		if _, ok := h.counts[key]; !ok {
+			h.counts[key] = &countedMetric{name: name, tags: tags}
+		}
+		h.counts[key].value += d
 	})
 }
 
@@ -72,11 +83,43 @@ func (h *countingMetricsHandler) Timer(name string) client.MetricsTimer {
 	return client.MetricsNopHandler.Timer(name)
 }
 
-// count returns the value of the counter with the given name and tags.
+// count returns the sum of the counters with the given name whose tags include
+// all of the given tags. With nil tags it returns the total across all tags.
 func (h *countingMetricsHandler) count(name string, tags map[string]string) int64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.counts[metricKey(name, tags)]
+	var total int64
+	for _, m := range h.counts {
+		if m.name != name {
+			continue
+		}
+		matches := true
+		for k, v := range tags {
+			// Check the key explicitly, so that asserting "" doesn't match a
+			// counter that has no such tag.
+			if got, ok := m.tags[k]; !ok || got != v {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			total += m.value
+		}
+	}
+	return total
+}
+
+// tagSets returns the tag sets recorded for the counter with the given name.
+func (h *countingMetricsHandler) tagSets(name string) []map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ret := []map[string]string{}
+	for _, m := range h.counts {
+		if m.name == name {
+			ret = append(ret, m.tags)
+		}
+	}
+	return ret
 }
 
 type counterFunc func(int64)

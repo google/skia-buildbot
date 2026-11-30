@@ -90,6 +90,10 @@ func MaybeTriggerBisectionWorkflow(
 		input.AnomalyGroupServiceUrl,
 	)
 
+	// Label the workflow metrics with the group's subscription (sheriff), so
+	// they can be broken down per sheriff and, through it, per instance.
+	subName := anomalyGroupResponse.AnomalyGroup.SubsciptionName
+
 	switch anomalyGroupResponse.AnomalyGroup.GroupAction {
 	case ag_pb.GroupActionType_BISECT:
 		bisectionAllowed, err := isBisectionAllowed(ctx)
@@ -97,7 +101,7 @@ func MaybeTriggerBisectionWorkflow(
 			return nil, skerr.Wrap(err)
 		}
 		if bisectionAllowed {
-			res, err := processAnomaliesAsBisection(ctx, input)
+			res, err := processAnomaliesAsBisection(ctx, input, subName)
 			if err == nil {
 				return res, nil
 			}
@@ -105,11 +109,11 @@ func MaybeTriggerBisectionWorkflow(
 				Error("Bisection failed, falling back to reporting.", "error", err)
 		}
 		// Fallback: bisection not allowed or failed.
-		return processAnomaliesAsReporting(ctx, input)
+		return processAnomaliesAsReporting(ctx, input, subName)
 	case ag_pb.GroupActionType_REPORT:
-		return processAnomaliesAsReporting(ctx, input)
+		return processAnomaliesAsReporting(ctx, input, subName)
 	case ag_pb.GroupActionType_NOACTION:
-		incWorkflowCounter(ctx, anomalyGroupIgnoredMetric, nil)
+		incWorkflowCounter(ctx, anomalyGroupIgnoredMetric, subscriptionTags(subName))
 		return nil, nil
 	default:
 		return nil, skerr.Fmt(
@@ -122,6 +126,7 @@ func MaybeTriggerBisectionWorkflow(
 func processAnomaliesAsBisection(
 	ctx workflow.Context,
 	input *workflows.MaybeTriggerBisectionParam,
+	subName string,
 ) (*workflows.MaybeTriggerBisectionResult, error) {
 	anomaliesCount := BisectionAnomaliesCount
 	topAnomaliesResponse, err := findTopAnomalies(
@@ -173,24 +178,24 @@ func processAnomaliesAsBisection(
 		return nil, skerr.Wrap(err)
 	}
 
-	err = postBisectionProcessing(ctx, jobState, topAnomaly, input)
+	err = postBisectionProcessing(ctx, jobState, topAnomaly, input, subName)
 	if err != nil {
 		return nil, err
 	}
 
-	incWorkflowCounter(ctx, anomalyGroupBisectedMetric, nil)
+	incWorkflowCounter(ctx, anomalyGroupBisectedMetric, subscriptionTags(subName))
 	return &workflows.MaybeTriggerBisectionResult{
 		JobId: jobId,
 	}, nil
 }
 
-func postBisectionProcessing(ctx workflow.Context, jobState *pinpoint.FetchJobStateResponse, topAnomaly *ag_pb.Anomaly, input *workflows.MaybeTriggerBisectionParam) error {
+func postBisectionProcessing(ctx workflow.Context, jobState *pinpoint.FetchJobStateResponse, topAnomaly *ag_pb.Anomaly, input *workflows.MaybeTriggerBisectionParam, subName string) error {
 	culpritCommits := extractCulpritCommits(jobState)
-	if err := processBisectJobResults(ctx, jobState, topAnomaly, input.AnomalyGroupId, input.AutobisectionServiceUrl, culpritCommits); err != nil {
+	if err := processBisectJobResults(ctx, jobState, topAnomaly, input.AnomalyGroupId, input.AutobisectionServiceUrl, culpritCommits, subName); err != nil {
 		return skerr.Wrap(err)
 	}
 
-	if err := processCulprits(ctx, jobState, input, culpritCommits); err != nil {
+	if err := processCulprits(ctx, jobState, input, culpritCommits, subName); err != nil {
 		return skerr.Wrap(err)
 	}
 	return nil
@@ -199,6 +204,7 @@ func postBisectionProcessing(ctx workflow.Context, jobState *pinpoint.FetchJobSt
 func processAnomaliesAsReporting(
 	ctx workflow.Context,
 	input *workflows.MaybeTriggerBisectionParam,
+	subName string,
 ) (*workflows.MaybeTriggerBisectionResult, error) {
 	// Load Anomalies data
 	anomaliesCount := ReportingAnomaliesCount
@@ -234,7 +240,7 @@ func processAnomaliesAsReporting(
 		}
 	}
 
-	incWorkflowCounter(ctx, anomalyGroupReportedMetric, nil)
+	incWorkflowCounter(ctx, anomalyGroupReportedMetric, subscriptionTags(subName))
 	return &workflows.MaybeTriggerBisectionResult{}, nil
 }
 
@@ -522,6 +528,7 @@ func processBisectJobResults(
 	anomalyGroupId string,
 	autobisectionServiceUrl string,
 	culpritCommits []*pinpoint_proto.Commit,
+	subName string,
 ) error {
 	autobisectionReq := &b_pb.SaveAutobisectionRequest{
 		JobId:            jobState.JobID,
@@ -559,6 +566,7 @@ func processBisectJobResults(
 		return skerr.Wrap(err)
 	}
 	incWorkflowCounter(ctx, autobisectionResultMetric, map[string]string{
+		"sub_name":   subName,
 		"status":     autobisectionReq.RegressionStatus.String(),
 		"job_status": pinpointJobStatusLabel(jobState.Status),
 	})
@@ -571,6 +579,7 @@ func processCulprits(
 	jobState *pinpoint.FetchJobStateResponse,
 	input *workflows.MaybeTriggerBisectionParam,
 	culpritCommits []*pinpoint_proto.Commit,
+	subName string,
 ) error {
 	if len(culpritCommits) > 0 {
 		var culpritResult workflows.ProcessCulpritResult
@@ -578,6 +587,7 @@ func processCulprits(
 			CulpritServiceUrl: input.CulpritServiceUrl,
 			Commits:           culpritCommits,
 			AnomalyGroupId:    input.AnomalyGroupId,
+			SubscriptionName:  subName,
 		}).Get(ctx, &culpritResult); err != nil {
 			return skerr.Wrap(err)
 		}

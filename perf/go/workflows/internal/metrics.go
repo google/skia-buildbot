@@ -55,3 +55,11 @@ func incWorkflowCounter(ctx workflow.Context, name string, tags map[string]strin
 	}
 	h.Counter(name).Inc(1)
 }
+
+// subscriptionTags returns the "sub_name" label with the anomaly group's
+// subscription (sheriff). All the workflow counters carry it, so the label set
+// of each metric is always the same. It builds a new map instead of copying
+// one, because iterating over a map isn't deterministic in workflow code.
+func subscriptionTags(subName string) map[string]string {
+	return map[string]string{"sub_name": subName}
+}

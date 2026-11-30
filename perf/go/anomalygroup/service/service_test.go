@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	temporal_mocks "go.temporal.io/sdk/mocks"
 
+	"go.skia.org/infra/go/metrics2"
 	mocks "go.skia.org/infra/perf/go/anomalygroup/mocks"
 	ag "go.skia.org/infra/perf/go/anomalygroup/proto/v1"
 	c_mock "go.skia.org/infra/perf/go/culprit/mocks"
@@ -48,11 +49,16 @@ func TestCreateNewAnomalyGroup(t *testing.T) {
 		"sub", "rev", "domain-name", "benchmark-name",
 		int64(100), int64(200), "REPORT").Return("123", nil)
 
+	created := metrics2.GetCounter("anomalygroup_created", map[string]string{"sub_name": "sub"})
+	createdBefore := created.Get()
+
 	_, err := service.CreateNewAnomalyGroup(ctx, req)
 
 	// assert that the expectations were met
 	store.AssertExpectations(t)
 	assert.NoError(t, err)
+	// The counter is labeled with the group's subscription.
+	assert.Equal(t, int64(1), created.Get()-createdBefore)
 }
 
 func TestLoadAnomalyGroupByID(t *testing.T) {

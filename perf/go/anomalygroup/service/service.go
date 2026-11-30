@@ -35,7 +35,6 @@ type anomalygroupService struct {
 	culpritStore      culprit.Store
 	regressionStore   reg.Store
 	temporalClient    tpr_client.Client
-	newGroupCounter   metrics2.Counter
 }
 
 // New returns a new instance of anomalygroupService.
@@ -45,7 +44,6 @@ func New(anomalygroupStore anomalygroup.Store, culpritStore culprit.Store, regre
 		culpritStore:      culpritStore,
 		regressionStore:   regressionStore,
 		temporalClient:    temporalClient,
-		newGroupCounter:   metrics2.GetCounter("anomalygroup_created"),
 	}
 }
 
@@ -86,7 +84,9 @@ func (s *anomalygroupService) CreateNewAnomalyGroup(
 		return nil, fmt.Errorf(
 			"error when calling CreateNewAnomalyGroup. Params: %s", req)
 	}
-	s.newGroupCounter.Inc(1)
+	metrics2.GetCounter("anomalygroup_created", map[string]string{
+		"sub_name": req.SubscriptionName,
+	}).Inc(1)
 	return &ag.CreateNewAnomalyGroupResponse{
 		AnomalyGroupId: new_group_id,
 	}, nil
