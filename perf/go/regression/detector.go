@@ -402,11 +402,23 @@ func (p *regressionDetectionProcess) refineAndReportRegressions(ctx context.Cont
 	// 1. Pass the complete, raw list and the alert config to the regression refiner.
 	// The refiner is now responsible for all filtering.
 	start := time.Now()
-	processTimer := metrics2.NewTimer("perf_regression_refiner_process")
+	refinerName := RefinerName(p.request.Alert)
+	// Runs without detection responses aren't recorded: they'd add ~0ns
+	// samples to the timer and nothing to the counts.
+	recordMetrics := len(allResponses) > 0
+	var processTimer metrics2.Timer
+	if recordMetrics {
+		processTimer = metrics2.NewTimer(refinerProcessTimerName, refinerMetricTags(refinerName))
+	}
 	confirmedRegressions, err := p.regressionRefiner.Process(ctx, p.request.Alert, allResponses)
-	processTimer.Stop()
+	if recordMetrics {
+		processTimer.Stop()
+	}
 	if err != nil {
 		return p.reportError(err, "Failed during post-processing step.")
+	}
+	if recordMetrics {
+		recordRefinerCounts(refinerName, len(allResponses), len(confirmedRegressions))
 	}
 	p.request.Progress.Message("Time - refiner took", fmt.Sprintf("%s", time.Since(start)))
 	start = time.Now()

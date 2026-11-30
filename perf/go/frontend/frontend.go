@@ -1617,9 +1617,9 @@ type delegatingRegressionRefiner struct {
 
 func (f *Frontend) resolveRegressionRefiner(dryRun bool) regression.RegressionRefiner {
 	refiners := map[string]regression.RegressionRefiner{
-		"improved":       refiner.NewImprovedAnomalyBoundsRefiner(f.anomalyStore, f.regStore, f.traceStore, f.perfGit, config.MinStdDev, dryRun),
-		"anomaly_bounds": refiner.NewAnomalyBoundsRefiner(config.MinStdDev),
-		"default":        refiner.NewDefaultRegressionRefiner(),
+		regression.ImprovedRefinerName:      refiner.NewImprovedAnomalyBoundsRefiner(f.anomalyStore, f.regStore, f.traceStore, f.perfGit, config.MinStdDev, dryRun),
+		regression.AnomalyBoundsRefinerName: refiner.NewAnomalyBoundsRefiner(config.MinStdDev),
+		regression.DefaultRefinerName:       refiner.NewDefaultRegressionRefiner(),
 	}
 
 	return &delegatingRegressionRefiner{
@@ -1628,18 +1628,11 @@ func (f *Frontend) resolveRegressionRefiner(dryRun bool) regression.RegressionRe
 }
 
 func (d *delegatingRegressionRefiner) Process(ctx context.Context, cfg *alerts.Alert, responses []*regression.RegressionDetectionResponse) ([]*regression.ConfirmedRegression, error) {
-	refinerName := cfg.Refiner
-	if refinerName == "" {
-		refinerName = config.Config.AnomalyConfig.DefaultRefiner
-	}
-
-	if refinerName == "" {
-		refinerName = "default"
-	}
-
+	// Use the same name the refiner metrics are labeled with.
+	refinerName := regression.RefinerName(cfg)
 	actualRefiner, ok := d.refiners[refinerName]
 	if !ok {
-		actualRefiner = d.refiners["default"]
+		actualRefiner = d.refiners[regression.DefaultRefinerName]
 	}
 
 	return actualRefiner.Process(ctx, cfg, responses)
