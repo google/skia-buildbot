@@ -1,0 +1,32 @@
+load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
+
+go_library(
+    name = "backlog",
+    srcs = ["backlog.go"],
+    importpath = "go.skia.org/infra/perf/go/maintenance/backlog",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//go/metrics2",
+        "//go/skerr",
+        "//go/sklog",
+        "//go/sql/pool",
+        "//go/util",
+        "//perf/go/regression",
+        "@io_opencensus_go//trace",
+    ],
+)
+
+go_test(
+    name = "backlog_test",
+    srcs = ["backlog_test.go"],
+    embed = [":backlog"],
+    deps = [
+        "//go/metrics2",
+        "//go/sql/pool",
+        "//perf/go/sql/sqltest",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

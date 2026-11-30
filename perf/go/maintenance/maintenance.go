@@ -20,6 +20,7 @@ import (
 	"go.skia.org/infra/perf/go/builders"
 	"go.skia.org/infra/perf/go/config"
 	"go.skia.org/infra/perf/go/dfbuilder"
+	"go.skia.org/infra/perf/go/maintenance/backlog"
 	"go.skia.org/infra/perf/go/maintenance/deletion"
 	"go.skia.org/infra/perf/go/psrefresh"
 	"go.skia.org/infra/perf/go/regression/migration"
@@ -67,6 +68,9 @@ const (
 
 	// Initial delay before starting the background visibility tasks.
 	visibilityTaskInitialDelay = time.Minute * 15
+
+	// How often to export the untriaged anomaly backlog metrics.
+	untriagedBacklogReportPeriod = time.Minute * 5
 )
 
 // Start all the long running processes. This function does not return if all
@@ -89,6 +93,7 @@ func Start(ctx context.Context, flags config.MaintenanceFlags, instanceConfig *c
 
 	startVisibilityChecker(ctx, instanceConfig, db)
 	startVisibilityPromoter(ctx, instanceConfig, db)
+	startUntriagedBacklogReporter(ctx, db)
 
 	if flags.GenerateTraceParamsAdditions {
 		var traceParamsIndexes []string
@@ -269,4 +274,13 @@ func startVisibilityPromoter(ctx context.Context, instanceConfig *config.Instanc
 			metrics2.GetFloat64SummaryMetric("perf_visibility_promotion_time_s").Observe(time.Since(start).Seconds())
 		})
 	}()
+}
+
+// startUntriagedBacklogReporter exports the untriaged anomaly backlog per
+// subscription (perf_untriaged_backlog, perf_untriaged_oldest_age_seconds).
+// It runs on every instance; the maintenance service runs as a single replica,
+// so the gauges aren't duplicated.
+func startUntriagedBacklogReporter(ctx context.Context, db pool.Pool) {
+	sklog.Infof("Starting untriaged backlog reporter (interval: %v)...", untriagedBacklogReportPeriod)
+	backlog.New(db).Start(ctx, untriagedBacklogReportPeriod)
 }

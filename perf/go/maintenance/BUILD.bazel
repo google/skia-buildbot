@@ -16,6 +16,7 @@ go_library(
         "//perf/go/builders",
         "//perf/go/config",
         "//perf/go/dfbuilder",
+        "//perf/go/maintenance/backlog",
         "//perf/go/maintenance/deletion",
         "//perf/go/psrefresh",
         "//perf/go/regression/migration",
