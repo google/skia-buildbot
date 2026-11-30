@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -210,7 +211,7 @@ func (m *VerdaccioMirror) IsPackageTarballDownloaded(packageTarballName string) 
 
 // GetDownloadedPackageNames implements the types.ProjectMirror interface.
 func (m *VerdaccioMirror) GetDownloadedPackageNames() ([]string, error) {
-	downloadedPackageNames := []string{}
+	downloadedPackageNames := util.StringSet{}
 	// Examine the local cache directory.
 	if _, err := os.Stat(m.verdaccioStorageDir); !os.IsNotExist(err) {
 		err = filepath.Walk(m.verdaccioStorageDir, func(path string, f os.FileInfo, err error) error {
@@ -222,7 +223,7 @@ func (m *VerdaccioMirror) GetDownloadedPackageNames() ([]string, error) {
 				packageName := strings.TrimSuffix(strings.TrimPrefix(path, m.verdaccioStorageDir), f.Name())
 				// Remove the surrounding "/"s.
 				packageName = strings.Trim(packageName, "/")
-				downloadedPackageNames = append(downloadedPackageNames, packageName)
+				downloadedPackageNames[packageName] = true
 			}
 			return nil
 		})
@@ -230,7 +231,9 @@ func (m *VerdaccioMirror) GetDownloadedPackageNames() ([]string, error) {
 			return nil, skerr.Wrapf(err, "Could not look for packages in %s", m.verdaccioStorageDir)
 		}
 	}
-	return downloadedPackageNames, nil
+	ret := downloadedPackageNames.Keys()
+	sort.Strings(ret)
+	return ret, nil
 }
 
 // GetTarballsInMirrorStorage returns a map of the packages (including their versions)

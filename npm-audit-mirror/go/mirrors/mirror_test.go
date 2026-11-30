@@ -54,6 +54,27 @@ func TestGetDownloadedPackageNames(t *testing.T) {
 	require.Equal(t, []string{"pkg1", "pkg2"}, packages)
 }
 
+func TestGetDownloadedPackageNames_DeduplicatesVersions(t *testing.T) {
+	storageDir := t.TempDir()
+	files := []string{
+		filepath.Join("pkg1", "pkg1-1.0.0.tgz"),
+		filepath.Join("pkg1", "pkg1-2.0.0.tgz"),
+		filepath.Join("@scope", "pkg2", "pkg2-1.0.0.tgz"),
+		filepath.Join("@scope", "pkg2", "pkg2-1.1.0.tgz"),
+		filepath.Join("@scope", "pkg2", "package.json"),
+	}
+	for _, relPath := range files {
+		fullPath := filepath.Join(storageDir, relPath)
+		require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), 0755))
+		require.NoError(t, os.WriteFile(fullPath, nil, 0644))
+	}
+
+	m := &VerdaccioMirror{verdaccioStorageDir: storageDir}
+	packages, err := m.GetDownloadedPackageNames()
+	require.NoError(t, err)
+	require.Equal(t, []string{"@scope/pkg2", "pkg1"}, packages)
+}
+
 func TestGetTarballsInMirrorStorage(t *testing.T) {
 	storageDir := testutils.TestDataDir(t)
 
