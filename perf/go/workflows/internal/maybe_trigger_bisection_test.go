@@ -7,6 +7,7 @@ package internal
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"testing"
 
@@ -151,6 +152,7 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath(t *testing.T) {
 	require.Equal(t, int64(0), metrics.count(anomalyGroupCulpritFoundMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupIgnoredMetric, nil))
+	require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_ParseChartStat(t *testing.T) {
@@ -480,6 +482,7 @@ func TestMaybeTriggerBisection_GroupActionBisect_BisectionNotAllowed(t *testing.
 	env.AssertExpectations(t)
 	require.Equal(t, int64(1), metrics.count(anomalyGroupReportedMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
+	require.Equal(t, int64(0), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
 }
 
 func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_StoryNameUpdate(t *testing.T) {
@@ -1054,6 +1057,8 @@ func TestMaybeTriggerBisection_GroupActionBisect_HappyPath_WithCulprits(t *testi
 	require.Equal(t, int64(1), metrics.count(anomalyGroupBisectedMetric, nil))
 	require.Equal(t, int64(1), metrics.count(anomalyGroupCulpritFoundMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
+	require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"status": "FOUND_CULPRITS", "job_status": "completed"}))
+	require.Equal(t, int64(0), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
 }
 
 func TestMaybeTriggerBisection_GroupActionNoAction_CountsIgnoredGroup(t *testing.T) {
@@ -1088,4 +1093,161 @@ func TestMaybeTriggerBisection_GroupActionNoAction_CountsIgnoredGroup(t *testing
 	require.Equal(t, int64(1), metrics.count(anomalyGroupIgnoredMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupReportedMetric, nil))
 	require.Equal(t, int64(0), metrics.count(anomalyGroupBisectedMetric, nil))
+}
+
+func TestMaybeTriggerBisection_GroupActionBisect_NoCulpritFound_CountsResult(t *testing.T) {
+	ag_addr, ag_server, ag_cleanup := setupAnomalyGroupService(t)
+	defer ag_cleanup()
+	b_addr, b_server, b_cleanup := setupAutobisectionService(t)
+	defer b_cleanup()
+	c_addr, _, c_cleanup := setupCulpritService(t)
+	defer c_cleanup()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
+	env := testSuite.NewTestWorkflowEnvironment()
+	agsa := &AnomalyGroupServiceActivity{insecureConn: true}
+	gsa := &GerritServiceActivity{insecureConn: true}
+	csa := &CulpritServiceActivity{insecureConn: true}
+	bsa := &AutobisectionServiceActivity{insecureConn: true}
+	env.RegisterActivity(agsa)
+	env.RegisterActivity(gsa)
+	env.RegisterActivity(csa)
+	env.RegisterActivity(bsa)
+
+	anomalyGroupId := "group_id1"
+	mockAnomalyIds := []string{"anomaly1"}
+	var startCommit int64 = 1
+	var endCommit int64 = 10
+	mockAnomaly := &anomalygroup_proto.Anomaly{
+		StartCommit: startCommit,
+		EndCommit:   endCommit,
+		Paramset: map[string]string{
+			"bot":         "linux-perf",
+			"benchmark":   "speedometer",
+			"story":       "speedometer",
+			"measurement": "runsperminute",
+			"stat":        "sum",
+		},
+		ImprovementDirection: "UP",
+	}
+	ag_server.On("LoadAnomalyGroupByID", mock.Anything, &anomalygroup_proto.LoadAnomalyGroupByIDRequest{
+		AnomalyGroupId: anomalyGroupId}).
+		Return(
+			&anomalygroup_proto.LoadAnomalyGroupByIDResponse{
+				AnomalyGroup: &anomalygroup_proto.AnomalyGroup{
+					GroupId:     anomalyGroupId,
+					GroupAction: anomalygroup_proto.GroupActionType_BISECT,
+					AnomalyIds:  mockAnomalyIds,
+				},
+			}, nil)
+	ag_server.On("FindTopAnomalies", mock.Anything, &anomalygroup_proto.FindTopAnomaliesRequest{
+		AnomalyGroupId: anomalyGroupId,
+		Limit:          1}).
+		Return(
+			&anomalygroup_proto.FindTopAnomaliesResponse{
+				Anomalies: []*anomalygroup_proto.Anomaly{mockAnomaly},
+			}, nil)
+	mockStartRevision := "revision1"
+	mockEndRevision := "revision10"
+	env.OnActivity(agsa.CheckBisectionAllowed, mock.Anything).Return(true, nil).Once()
+	env.OnActivity(gsa.GetCommitRevision, mock.Anything, startCommit).
+		Return(mockStartRevision, nil).
+		Once()
+	env.OnActivity(gsa.GetCommitRevision, mock.Anything, endCommit).
+		Return(mockEndRevision, nil).
+		Once()
+
+	env.OnActivity((&pinpoint.Client{}).CreateBisect, mock.Anything, mock.Anything, true).
+		Return(&pinpoint.CreatePinpointResponse{JobID: "bisectionId"}, nil).
+		Once()
+	diffCount := 0
+	env.OnActivity((&pinpoint.Client{}).FetchJobState, mock.Anything, mock.Anything).
+		Return(&pinpoint.FetchJobStateResponse{
+			Status:          "completed",
+			DifferenceCount: &diffCount,
+			// More than the two sandwich verification states means the
+			// regression reproduced and bisection ran, but found no culprit.
+			State: []pinpoint.StateItem{
+				{Comparisons: map[string]string{"prev": "same"}},
+				{Comparisons: map[string]string{"prev": "same"}},
+				{Comparisons: map[string]string{"prev": "same"}},
+			},
+		}, nil).
+		Once()
+	ag_server.On("UpdateAnomalyGroup", mock.Anything, mock.Anything).
+		Return(
+			&anomalygroup_proto.UpdateAnomalyGroupResponse{}, nil)
+
+	b_server.On("SaveAutobisection", mock.Anything, mock.MatchedBy(func(req *autobisection_proto.SaveAutobisectionRequest) bool {
+		return req.RegressionStatus == autobisection_proto.RegressionStatus_NO_CULPRIT_FOUND
+	})).Return(&autobisection_proto.SaveAutobisectionResponse{}, nil)
+
+	env.ExecuteWorkflow(MaybeTriggerBisectionWorkflow, &workflows.MaybeTriggerBisectionParam{
+		AnomalyGroupServiceUrl:  ag_addr,
+		AutobisectionServiceUrl: b_addr,
+		AnomalyGroupId:          anomalyGroupId,
+		CulpritServiceUrl:       c_addr,
+	})
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	var resp *workflows.MaybeTriggerBisectionResult
+	require.NoError(t, env.GetWorkflowResult(&resp))
+	require.Equal(t, "bisectionId", resp.JobId)
+	env.AssertExpectations(t)
+	require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"status": "NO_CULPRIT_FOUND", "job_status": "completed"}))
+	require.Equal(t, int64(0), metrics.count(anomalyGroupCulpritFoundMetric, nil))
+	require.Equal(t, int64(1), metrics.count(anomalyGroupBisectedMetric, nil))
+}
+
+// runProcessBisectJobResults is a minimal workflow that runs
+// processBisectJobResults on its own.
+func runProcessBisectJobResults(ctx workflow.Context, jobState *pinpoint.FetchJobStateResponse) error {
+	ctx = workflow.WithActivityOptions(ctx, regularActivityOptions)
+	return processBisectJobResults(ctx, jobState, &anomalygroup_proto.Anomaly{Id: "anomaly1"}, "group_id1", "unused-url", nil)
+}
+
+func TestProcessBisectJobResults_FailedAndCancelledJobs_AreLabeledByJobStatus(t *testing.T) {
+	for _, status := range []string{"failed", "Cancelled", "something-new"} {
+		t.Run(status, func(t *testing.T) {
+			testSuite := &testsuite.WorkflowTestSuite{}
+			metrics := newCountingMetricsHandler()
+			testSuite.SetMetricsHandler(metrics)
+			env := testSuite.NewTestWorkflowEnvironment()
+			bsa := &AutobisectionServiceActivity{insecureConn: true}
+			env.RegisterActivity(bsa)
+			env.RegisterWorkflow(runProcessBisectJobResults)
+			env.OnActivity(bsa.SaveAutobisection, mock.Anything, mock.Anything, mock.Anything).
+				Return(&autobisection_proto.SaveAutobisectionResponse{}, nil).Once()
+
+			// A job that didn't complete has no difference and no bisection
+			// states, so it is saved as INSIGNIFICANT; job_status tells it apart.
+			env.ExecuteWorkflow(runProcessBisectJobResults, &pinpoint.FetchJobStateResponse{JobID: "job1", Status: status})
+
+			require.True(t, env.IsWorkflowCompleted())
+			require.NoError(t, env.GetWorkflowError())
+			want := map[string]string{"failed": "failed", "Cancelled": "cancelled", "something-new": "other"}[status]
+			require.Equal(t, int64(1), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": want}))
+			require.Equal(t, int64(0), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
+		})
+	}
+}
+
+func TestProcessBisectJobResults_SaveFails_DoesNotCountResult(t *testing.T) {
+	testSuite := &testsuite.WorkflowTestSuite{}
+	metrics := newCountingMetricsHandler()
+	testSuite.SetMetricsHandler(metrics)
+	env := testSuite.NewTestWorkflowEnvironment()
+	bsa := &AutobisectionServiceActivity{insecureConn: true}
+	env.RegisterActivity(bsa)
+	env.RegisterWorkflow(runProcessBisectJobResults)
+	env.OnActivity(bsa.SaveAutobisection, mock.Anything, mock.Anything, mock.Anything).
+		Return(nil, errors.New("save failed"))
+
+	env.ExecuteWorkflow(runProcessBisectJobResults, &pinpoint.FetchJobStateResponse{JobID: "job1", Status: "completed"})
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.Error(t, env.GetWorkflowError())
+	require.Equal(t, int64(0), metrics.count(autobisectionResultMetric, map[string]string{"status": "INSIGNIFICANT", "job_status": "completed"}))
 }

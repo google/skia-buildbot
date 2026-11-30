@@ -558,6 +558,10 @@ func processBisectJobResults(
 	if err := workflow.ExecuteActivity(ctx, bsaToken().SaveAutobisection, autobisectionServiceUrl, autobisectionReq).Get(ctx, nil); err != nil {
 		return skerr.Wrap(err)
 	}
+	incWorkflowCounter(ctx, autobisectionResultMetric, map[string]string{
+		"status":     autobisectionReq.RegressionStatus.String(),
+		"job_status": pinpointJobStatusLabel(jobState.Status),
+	})
 
 	return nil
 }
@@ -614,6 +618,18 @@ func extractCulpritCommits(jobState *pinpoint.FetchJobStateResponse) []*pinpoint
 		}
 	}
 	return commits
+}
+
+// pinpointJobStatusLabel maps a finished Pinpoint job's status to the
+// job_status label: completed, failed or cancelled, and other for anything
+// else, to keep the label's cardinality bounded.
+func pinpointJobStatusLabel(status string) string {
+	switch s := strings.ToLower(status); s {
+	case "completed", "failed", "cancelled":
+		return s
+	default:
+		return "other"
+	}
 }
 
 func extractRegressionStatus(jobState *pinpoint.FetchJobStateResponse) b_pb.RegressionStatus {

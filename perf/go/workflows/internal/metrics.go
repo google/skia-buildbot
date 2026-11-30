@@ -24,6 +24,18 @@ const (
 	// anomalyGroupCulpritFoundMetric counts bisections whose culprits were
 	// persisted.
 	anomalyGroupCulpritFoundMetric = "anomalygroup_culprit_found"
+
+	// autobisectionResultMetric counts saved autobisection results by their
+	// status label: INSIGNIFICANT (the sandwich verification found no
+	// significant difference), NO_CULPRIT_FOUND (the regression reproduced
+	// but no culprit was found) or FOUND_CULPRITS, and by the Pinpoint job's
+	// job_status label (completed, failed, cancelled or other).
+	//
+	// Failed and cancelled jobs usually have no difference and at most two
+	// states, so they are saved as INSIGNIFICANT too. Use
+	// job_status="completed" when measuring how often a bisected anomaly
+	// didn't reproduce.
+	autobisectionResultMetric = "perf_autobisection_result_total"
 )
 
 // incWorkflowCounter increments the counter with the given name by one.
