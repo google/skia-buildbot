@@ -181,7 +181,9 @@ func (s *SQLRegressionStore) SetHigh(ctx context.Context, commitRange regression
 			r.HighStatus.Status = regression.Untriaged
 		}
 	})
-	s.regressionFoundCounterHigh.Inc(1)
+	if err == nil {
+		s.regressionFoundCounterHigh.Inc(1)
+	}
 	return ret, "", err
 
 }
@@ -199,7 +201,9 @@ func (s *SQLRegressionStore) SetLow(ctx context.Context, commitRange regression.
 			r.LowStatus.Status = regression.Untriaged
 		}
 	})
-	s.regressionFoundCounterLow.Inc(1)
+	if err == nil {
+		s.regressionFoundCounterLow.Inc(1)
+	}
 	return ret, "", err
 }
 

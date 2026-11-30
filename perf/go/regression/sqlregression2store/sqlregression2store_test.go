@@ -2186,3 +2186,115 @@ func TestSetHighAndSetLow_InitialStatusBasedOnAnomalyGrouping(t *testing.T) {
 		assert.Equal(t, regression.Negative, reg.HighStatus.Status)
 	})
 }
+
+func TestSetHighSetLow_RegressionFoundCounter_CountsOnlySuccessfulWrites(t *testing.T) {
+	ctx := context.Background()
+	const metricsSubName = "store-found-metric-sub"
+	alertsProvider := alerts_mock.NewConfigProvider(t)
+	alertsProvider.On("GetAlertConfig", alertId).Return(&alerts.Alert{
+		IDAsString:       "1111",
+		DisplayName:      "Test Alert Config",
+		Algo:             types.StepFitGrouping,
+		SubscriptionName: metricsSubName,
+	}, nil)
+	const missingAlertId int64 = 2222
+	// Maybe(): if the test is skipped on an older emulator before reaching the
+	// failing write, the unmet expectation must not fail the skipped test.
+	alertsProvider.On("GetAlertConfig", missingAlertId).Return(nil, errors.New("no such alert")).Maybe()
+	store := setupStore(t, alertsProvider)
+
+	frameResponse := &frame.FrameResponse{
+		DataFrame: &dataframe.DataFrame{
+			Header:   []*dataframe.ColumnHeader{{Offset: 1}, {Offset: 2}, {Offset: 3}},
+			TraceSet: types.TraceSet{",arch=x86,config=8888,": {}},
+		},
+	}
+	clusterSummary := &clustering2.ClusterSummary{
+		Centroid: []float32{1.0, 2.0, 3.0},
+		StepFit:  &stepfit.StepFit{TurningPoint: 1},
+	}
+	commitRange := regression.AnomalyCommitRange{CommitNumber: 500, PrevCommitNumber: 495, DisplayCommitNumber: 500}
+	high := regressionFoundCounter("high", metricsSubName)
+	low := regressionFoundCounter("low", metricsSubName)
+	lowNoSub := regressionFoundCounter("low", "")
+	highBefore, lowBefore, lowNoSubBefore := high.Get(), low.Get(), lowNoSub.Get()
+
+	// A new stepfit regression is written and counted once.
+	isNew, _, err := store.SetHigh(ctx, commitRange, "1111", frameResponse, clusterSummary)
+	if skipTestIfSpannerEmulatorNotSupported(t, err) {
+		return
+	}
+	require.NoError(t, err)
+	require.True(t, isNew)
+	assert.Equal(t, int64(1), high.Get()-highBefore)
+
+	// Stepfit regressions that already exist aren't rewritten, so they aren't
+	// counted again.
+	_, _, err = store.SetHigh(ctx, commitRange, "1111", frameResponse, clusterSummary)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), high.Get()-highBefore)
+
+	// A failed write isn't counted.
+	_, _, err = store.SetLow(ctx, commitRange, "2222", frameResponse, clusterSummary)
+	require.Error(t, err)
+	assert.Equal(t, int64(0), low.Get()-lowBefore)
+	assert.Equal(t, int64(0), lowNoSub.Get()-lowNoSubBefore)
+
+	// A new low regression on another commit is counted under direction=low.
+	otherRange := regression.AnomalyCommitRange{CommitNumber: 600, PrevCommitNumber: 595, DisplayCommitNumber: 600}
+	_, _, err = store.SetLow(ctx, otherRange, "1111", frameResponse, clusterSummary)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), low.Get()-lowBefore)
+}
+
+func TestSetHigh_RegressionFoundCounter_KMeansCountsEveryUpdateButNotFailedWrites(t *testing.T) {
+	ctx := context.Background()
+	const kmeansSubName = "store-found-kmeans-sub"
+	const kmeansAlertId int64 = 3333
+	alertsProvider := alerts_mock.NewConfigProvider(t)
+	alertsProvider.On("GetAlertConfig", kmeansAlertId).Return(&alerts.Alert{
+		IDAsString:       "3333",
+		DisplayName:      "KMeans Alert Config",
+		Algo:             types.KMeansGrouping,
+		SubscriptionName: kmeansSubName,
+	}, nil)
+	store := setupStore(t, alertsProvider)
+
+	clusterSummary := &clustering2.ClusterSummary{
+		Centroid: []float32{1.0, 2.0, 3.0},
+		StepFit:  &stepfit.StepFit{TurningPoint: 1},
+	}
+	frameWithTrace := &frame.FrameResponse{
+		DataFrame: &dataframe.DataFrame{
+			Header:   []*dataframe.ColumnHeader{{Offset: 1}, {Offset: 2}, {Offset: 3}},
+			TraceSet: types.TraceSet{",arch=x86,config=8888,": {}},
+		},
+	}
+	high := regressionFoundCounter("high", kmeansSubName)
+	before := high.Get()
+
+	// KMeans regressions are updated in place as more data arrives; every
+	// successful write is counted.
+	commitRange := regression.AnomalyCommitRange{CommitNumber: 700, PrevCommitNumber: 695, DisplayCommitNumber: 700}
+	_, _, err := store.SetHigh(ctx, commitRange, "3333", frameWithTrace, clusterSummary)
+	if skipTestIfSpannerEmulatorNotSupported(t, err) {
+		return
+	}
+	require.NoError(t, err)
+	_, _, err = store.SetHigh(ctx, commitRange, "3333", frameWithTrace, clusterSummary)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), high.Get()-before)
+
+	// A write that fails after the update callback ran (an empty traceset makes
+	// populateRegression2Fields fail) isn't counted.
+	emptyFrame := &frame.FrameResponse{
+		DataFrame: &dataframe.DataFrame{
+			Header:   []*dataframe.ColumnHeader{{Offset: 1}, {Offset: 2}, {Offset: 3}},
+			TraceSet: types.TraceSet{},
+		},
+	}
+	otherRange := regression.AnomalyCommitRange{CommitNumber: 800, PrevCommitNumber: 795, DisplayCommitNumber: 800}
+	_, _, err = store.SetHigh(ctx, otherRange, "3333", emptyFrame, clusterSummary)
+	require.Error(t, err)
+	assert.Equal(t, int64(2), high.Get()-before)
+}

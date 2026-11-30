@@ -46,8 +46,6 @@ type SQLRegression2Store struct {
 	statements                   map[statementFormat]string
 	alertConfigProvider          alerts.ConfigProvider
 	instanceConfig               *config.InstanceConfig
-	regressionFoundCounterLow    metrics2.Counter
-	regressionFoundCounterHigh   metrics2.Counter
 	suspectAnomalyOverlapCounter metrics2.Counter
 }
 
@@ -429,12 +427,10 @@ func New(db pool.Pool, alertConfigProvider alerts.ConfigProvider, instanceConfig
 		templates[key] = b.String()
 	}
 	return &SQLRegression2Store{
-		db:                         db,
-		statements:                 templates,
-		alertConfigProvider:        alertConfigProvider,
-		instanceConfig:             instanceConfig,
-		regressionFoundCounterLow:  metrics2.GetCounter("perf_regression2_store_found", map[string]string{"direction": "low"}),
-		regressionFoundCounterHigh: metrics2.GetCounter("perf_regression2_store_found", map[string]string{"direction": "high"}),
+		db:                  db,
+		statements:          templates,
+		alertConfigProvider: alertConfigProvider,
+		instanceConfig:      instanceConfig,
 		suspectAnomalyOverlapCounter: metrics2.GetCounter("anomaly_bounds_refiner_warnings", map[string]string{
 			"cause": "sqlregressions2store.regressions_with_unexpected_range",
 		}),
@@ -525,11 +521,27 @@ func (s *SQLRegression2Store) rangeFilteredByTraceId(ctx context.Context, begin,
 	return regressions, nil
 }
 
+// regressionFoundCounter returns the counter of anomalies written to the
+// store, by step direction ("low" or "high") and subscription name.
+//
+// It is incremented only after a successful write. Stepfit (individual)
+// regressions that already exist aren't rewritten, so they aren't counted
+// again; KMeans regressions are updated in place and are counted on every
+// update.
+func regressionFoundCounter(direction, subName string) metrics2.Counter {
+	return metrics2.GetCounter("perf_regression2_store_found", map[string]string{
+		"direction": direction,
+		"sub_name":  subName,
+	})
+}
+
 // SetHigh implements the regression.Store interface.
 func (s *SQLRegression2Store) SetHigh(ctx context.Context, commitRange regression.AnomalyCommitRange, alertID string, df *frame.FrameResponse, high *clustering2.ClusterSummary) (bool, string, error) {
 	ctx, span := trace.StartSpan(ctx, "sqlregression2store.SetHigh")
 	defer span.End()
 	ret := false
+	written := false
+	subName := ""
 	regressionID, err := s.updateBasedOnAlertAlgo(ctx, commitRange, alertID, df, false, func(r *regression.Regression) error {
 		if r.Frame == nil {
 			r.Frame = df
@@ -539,9 +551,13 @@ func (s *SQLRegression2Store) SetHigh(ctx context.Context, commitRange regressio
 		if r.HighStatus.Status == regression.None {
 			r.HighStatus.Status = s.defaultStatus()
 		}
+		written = true
+		subName = r.SubscriptionName
 		return s.populateRegression2Fields(r)
 	})
-	s.regressionFoundCounterHigh.Inc(1)
+	if err == nil && written {
+		regressionFoundCounter("high", subName).Inc(1)
+	}
 	return ret, regressionID, err
 }
 
@@ -551,6 +567,8 @@ func (s *SQLRegression2Store) SetLow(ctx context.Context, commitRange regression
 	defer span.End()
 
 	ret := false
+	written := false
+	subName := ""
 	regressionID, err := s.updateBasedOnAlertAlgo(ctx, commitRange, alertID, df, false /* mustExist*/, func(r *regression.Regression) error {
 		if r.Frame == nil {
 			r.Frame = df
@@ -560,9 +578,13 @@ func (s *SQLRegression2Store) SetLow(ctx context.Context, commitRange regression
 		if r.LowStatus.Status == regression.None {
 			r.LowStatus.Status = s.defaultStatus()
 		}
+		written = true
+		subName = r.SubscriptionName
 		return s.populateRegression2Fields(r)
 	})
-	s.regressionFoundCounterLow.Inc(1)
+	if err == nil && written {
+		regressionFoundCounter("low", subName).Inc(1)
+	}
 	return ret, regressionID, err
 }
 
@@ -1147,6 +1169,10 @@ func (s *SQLRegression2Store) readModifyWriteCompat(ctx context.Context, commitR
 
 		shouldUpdate, err := cb(r)
 		if err != nil {
+			// Release the connection: close the rows and roll back, otherwise
+			// the transaction and its pool connection leak.
+			rows.Close()
+			rollbackTransaction(ctx, tx)
 			return "", skerr.Wrap(err)
 		}
 
@@ -1164,6 +1190,7 @@ func (s *SQLRegression2Store) readModifyWriteCompat(ctx context.Context, commitR
 		r.CreationTime = time.Now().UTC()
 		shouldUpdate, err := cb(r)
 		if err != nil {
+			rollbackTransaction(ctx, tx)
 			return "", skerr.Wrap(err)
 		}
 
