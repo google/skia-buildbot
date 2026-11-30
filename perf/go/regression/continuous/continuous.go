@@ -680,35 +680,44 @@ func (c *Continuous) ProcessAlertConfigForTraces(ctx context.Context, alertConfi
 
 // RunContinuousClustering runs the regression detection on a continuous basis.
 func (c *Continuous) RunContinuousClustering(ctx context.Context) {
-	runsCounter := metrics2.GetCounter("perf_clustering_iterations_total", nil)
-	clusteringLatency := metrics2.NewTimer("perf_clustering_latency", nil)
-	configsCounter := metrics2.GetCounter("perf_clustering_configs_total", nil)
-
 	// Range over a channel here that supplies a slice of configs and a paramset
 	// representing all the traceids we should be running over. The paramset is
 	// the full paramset and the slice of configs is the full slice of configs in
 	// the database.
 	for cnp := range c.buildConfigAndParamsetChannel(ctx) {
-		clusteringLatency.Start()
-		for _, cfg := range cnp.configs {
-			tags := map[string]string{"alert": cfg.DisplayName, "alert_id": cfg.IDAsString}
-			runsTotal := metrics2.GetCounter("perf_clustering_runs_total", tags)
-			errorsTotal := metrics2.GetCounter("perf_clustering_errors_total", tags)
-			runsWithErrorsTotal := metrics2.GetCounter("perf_clustering_runs_with_errors_total", tags)
-
-			runsTotal.Inc(1)
-			if err := c.ProcessAlertConfig(ctx, cfg, doNotOverrideQuery, nil, nil, false); err != nil {
-				sklog.Errorf("RunContinuousClustering: Failed to process alert config %q (alert_id: %s): %v", cfg.DisplayName, cfg.IDAsString, err)
-				errCount := int64(regression.CountErrors([]error{err}))
-				errorsTotal.Inc(errCount)
-				runsWithErrorsTotal.Inc(1)
-			}
-			configsCounter.Inc(1)
-		}
-		clusteringLatency.Stop()
-		runsCounter.Inc(1)
-		configsCounter.Reset()
+		c.runContinuousClusteringIteration(ctx, cnp.configs)
 	}
+}
+
+// runContinuousClusteringIteration runs regression detection once for every
+// config and records the polling-mode metrics:
+//
+//   - perf_clustering_iterations_total: completed passes over all configs.
+//   - perf_clustering_configs_total: configs processed, cumulative across
+//     passes, so rate()/increase() give configs processed per unit of time.
+//   - perf_clustering_latency: wall time of one pass.
+//   - perf_clustering_runs_total, perf_clustering_errors_total and
+//     perf_clustering_runs_with_errors_total per alert config.
+func (c *Continuous) runContinuousClusteringIteration(ctx context.Context, configs []*alerts.Alert) {
+	clusteringLatency := metrics2.NewTimer("perf_clustering_latency", nil)
+	configsCounter := metrics2.GetCounter("perf_clustering_configs_total", nil)
+	for _, cfg := range configs {
+		tags := map[string]string{"alert": cfg.DisplayName, "alert_id": cfg.IDAsString}
+		runsTotal := metrics2.GetCounter("perf_clustering_runs_total", tags)
+		errorsTotal := metrics2.GetCounter("perf_clustering_errors_total", tags)
+		runsWithErrorsTotal := metrics2.GetCounter("perf_clustering_runs_with_errors_total", tags)
+
+		runsTotal.Inc(1)
+		if err := c.ProcessAlertConfig(ctx, cfg, doNotOverrideQuery, nil, nil, false); err != nil {
+			sklog.Errorf("RunContinuousClustering: Failed to process alert config %q (alert_id: %s): %v", cfg.DisplayName, cfg.IDAsString, err)
+			errCount := int64(regression.CountErrors([]error{err}))
+			errorsTotal.Inc(errCount)
+			runsWithErrorsTotal.Inc(1)
+		}
+		configsCounter.Inc(1)
+	}
+	clusteringLatency.Stop()
+	metrics2.GetCounter("perf_clustering_iterations_total", nil).Inc(1)
 }
 
 // ProcessAlertConfig processes the supplied alert config to detect regressions.

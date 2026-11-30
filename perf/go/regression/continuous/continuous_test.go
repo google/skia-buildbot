@@ -693,3 +693,34 @@ func TestProcessAlertConfig_LatencyTimerTags(t *testing.T) {
 	}
 	assert.True(t, found, "Expected timer_perf_alertconfig_clustering_latency_ns to be recorded with configName=stepfit-large-n")
 }
+
+func TestRunContinuousClusteringIteration_ConfigsCounterIsCumulative(t *testing.T) {
+	originalConfig := config.Config
+	config.Config = &config.InstanceConfig{}
+	defer func() { config.Config = originalConfig }()
+
+	c, _, _, _, allMocks := createArgsForReportRegressions(t)
+	c.flags.NumContinuous = 10
+	allMocks.dataFrameBuilder.On("NumMatches", testutils.AnyContext, mock.Anything).Return(int64(0), nil).Maybe()
+	allMocks.dataFrameBuilder.On("NewNFromQuery", testutils.AnyContext, mock.Anything, mock.Anything, int32(10), mock.Anything).Return(dataframe.NewEmpty(), nil).Maybe()
+
+	configs := []*alerts.Alert{
+		{DisplayName: "iteration-test-a", IDAsString: "9001", Algo: types.StepFitGrouping},
+		{DisplayName: "iteration-test-b", IDAsString: "9002", Algo: types.StepFitGrouping},
+	}
+	configsCounter := metrics2.GetCounter("perf_clustering_configs_total", nil)
+	iterationsCounter := metrics2.GetCounter("perf_clustering_iterations_total", nil)
+	runsCounter := metrics2.GetCounter("perf_clustering_runs_total", map[string]string{"alert": "iteration-test-a", "alert_id": "9001"})
+	configsBefore := configsCounter.Get()
+	iterationsBefore := iterationsCounter.Get()
+	runsBefore := runsCounter.Get()
+
+	c.runContinuousClusteringIteration(context.Background(), configs)
+	c.runContinuousClusteringIteration(context.Background(), configs)
+
+	// The counter must keep growing across passes so that rate()/increase()
+	// work; it used to be reset to 0 after every pass.
+	assert.Equal(t, int64(4), configsCounter.Get()-configsBefore)
+	assert.Equal(t, int64(2), iterationsCounter.Get()-iterationsBefore)
+	assert.Equal(t, int64(2), runsCounter.Get()-runsBefore)
+}
