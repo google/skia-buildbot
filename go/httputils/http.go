@@ -153,17 +153,32 @@ func (c ClientConfig) WithTokenSource(t oauth2.TokenSource) ClientConfig {
 	return c
 }
 
-// WithRetry4XX sets the backoff config to retry all 4XX status codes. This
-// automatically sets the default backoff config if not set.
-func (c ClientConfig) WithRetry4XX() ClientConfig {
+// WithRetryStatusCodes sets the backoff config to retry the given HTTP status
+// codes in addition to 5xx status codes. This automatically sets the default
+// backoff config if not set.
+func (c ClientConfig) WithRetryStatusCodes(codes ...int) ClientConfig {
 	if c.Retries == nil {
 		c.Retries = DefaultBackOffConfig()
+	} else {
+		retries := *c.Retries
+		c.Retries = &retries
 	}
-	c.Retries.retry4XX = true
+	retryCodes := make(map[int]bool, len(c.Retries.retryStatusCodes)+len(codes))
+	for code, retry := range c.Retries.retryStatusCodes {
+		retryCodes[code] = retry
+	}
+	for _, code := range codes {
+		retryCodes[code] = true
+	}
+	c.Retries.retryStatusCodes = retryCodes
 	return c
 }
 
 // Client returns a new http.Client as configured by the ClientConfig.
+// When both TokenSource and Retries are configured, oauth2.Transport is wrapped
+// inside BackOffTransport so each retry attempt fetches a fresh token rather
+// than reusing a token that may have expired during backoff. Non-transient 4xx
+// token retrieval errors are treated as permanent and are not retried.
 func (c ClientConfig) Client() *http.Client {
 	var t http.RoundTripper = http.DefaultTransport
 	if c.DialTimeout != 0 {
@@ -181,11 +196,12 @@ func (c ClientConfig) Client() *http.Client {
 		}
 	}
 	if c.Retries != nil {
-		if c.RequestTimeout != 0 && c.Retries.maxElapsedTime > c.RequestTimeout {
-			sklog.Warningf("Setting ClientConfig.Retries.maxElapsedTime to value of ClientConfig.RequestTimeout. Was %s, now %s.", c.Retries.maxElapsedTime, c.RequestTimeout)
-			c.Retries.maxElapsedTime = c.RequestTimeout
+		retries := *c.Retries
+		if c.RequestTimeout != 0 && retries.maxElapsedTime > c.RequestTimeout {
+			sklog.Warningf("Setting ClientConfig.Retries.maxElapsedTime to value of ClientConfig.RequestTimeout. Was %s, now %s.", retries.maxElapsedTime, c.RequestTimeout)
+			retries.maxElapsedTime = c.RequestTimeout
 		}
-		t = NewConfiguredBackOffTransport(c.Retries, t)
+		t = NewConfiguredBackOffTransport(&retries, t)
 	}
 	if c.Response2xxOnly {
 		t = Response2xxOnlyTransport{t}
@@ -300,7 +316,7 @@ type BackOffConfig struct {
 	maxElapsedTime      time.Duration
 	randomizationFactor float64
 	backOffMultiplier   float64
-	retry4XX            bool
+	retryStatusCodes    map[int]bool
 }
 
 func DefaultBackOffConfig() *BackOffConfig {
@@ -403,7 +419,7 @@ func (t *BackOffTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
 				// This error will be retried.
 				return retryableErr
-			} else if resp.StatusCode >= 400 && resp.StatusCode <= 499 && t.backOffConfig.retry4XX {
+			} else if t.backOffConfig.retryStatusCodes[resp.StatusCode] {
 				// This error will be retried.
 				return retryableErr
 			} else if resp.StatusCode < 200 || resp.StatusCode > 299 {

@@ -150,7 +150,7 @@ func NewAndroidRepoManager(ctx context.Context, c *config.AndroidRepoManagerConf
 			if err != nil {
 				return nil, skerr.Wrap(err)
 			}
-			autoApproverClient := httputils.DefaultClientConfig().WithTokenSource(autoApproverCreds.TokenSource).With2xxOnly().WithRetry4XX().Client()
+			autoApproverClient := httputils.DefaultClientConfig().WithTokenSource(autoApproverCreds.TokenSource).With2xxOnly().WithRetryStatusCodes(gerrit.TransientStatusCodes...).Client()
 			autoApproverGerritConfig := cr.Client().(*gerrit.Gerrit).Config()
 			autoApproverGerritURL := cr.Client().(*gerrit.Gerrit).Url(0)
 			autoApproverGerrit, err = gerrit.NewGerritWithConfig(autoApproverGerritConfig, autoApproverGerritURL, autoApproverClient)

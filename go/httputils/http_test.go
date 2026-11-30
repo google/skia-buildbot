@@ -311,7 +311,7 @@ func TestCrossOriginResourcePolicy_Success(t *testing.T) {
 }
 
 func TestClientConfig_RefreshesTokenDuringRetries(t *testing.T) {
-	run := func(t *testing.T, retry4XX bool, firstStatus int) {
+	run := func(t *testing.T, retryCodes []int, firstStatus int) {
 		var tokenCalls atomic.Int32
 		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n := tokenCalls.Add(1)
@@ -364,7 +364,9 @@ func TestClientConfig_RefreshesTokenDuringRetries(t *testing.T) {
 			maxElapsedTime:      2 * time.Second,
 			randomizationFactor: 0,
 			backOffMultiplier:   1.5,
-			retry4XX:            retry4XX,
+		}
+		if len(retryCodes) > 0 {
+			cfg = cfg.WithRetryStatusCodes(retryCodes...)
 		}
 		client := cfg.Client()
 
@@ -380,13 +382,14 @@ func TestClientConfig_RefreshesTokenDuringRetries(t *testing.T) {
 		defer mu.Unlock()
 		require.Equal(t, []string{"Bearer token-1", "Bearer token-2"}, gotAuthHeaders)
 		require.Equal(t, []string{"payload", "payload"}, gotBodies)
+		require.Empty(t, req.Header.Get("Authorization"))
 	}
 
 	t.Run("5xx retry refreshes token", func(t *testing.T) {
-		run(t, false, http.StatusServiceUnavailable)
+		run(t, nil, http.StatusServiceUnavailable)
 	})
-	t.Run("401 retry with retry4XX refreshes token", func(t *testing.T) {
-		run(t, true, http.StatusUnauthorized)
+	t.Run("401 retry with WithRetryStatusCodes refreshes token", func(t *testing.T) {
+		run(t, []int{http.StatusUnauthorized}, http.StatusUnauthorized)
 	})
 }
 
@@ -427,9 +430,8 @@ func TestClientConfig_TokenFetchErrorRetryBehavior(t *testing.T) {
 			maxElapsedTime:      2 * time.Second,
 			randomizationFactor: 0,
 			backOffMultiplier:   1.5,
-			retry4XX:            true,
 		}
-		client := cfg.Client()
+		client := cfg.WithRetryStatusCodes(http.StatusBadRequest).Client()
 
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, apiServer.URL+"/test", nil)
 		require.NoError(t, err)
@@ -560,5 +562,114 @@ func TestBackOffTransport_BodyClosingAndNoBodySentinel(t *testing.T) {
 		require.NoError(t, err)
 		ReadAndClose(resp.Body)
 		require.True(t, sawNoBody)
+	})
+}
+
+func TestBackOffTransport_RetryStatusCodes(t *testing.T) {
+	fastRetries := func() *BackOffConfig {
+		return &BackOffConfig{
+			initialInterval:     time.Millisecond,
+			maxInterval:         5 * time.Millisecond,
+			maxElapsedTime:      200 * time.Millisecond,
+			randomizationFactor: 0,
+			backOffMultiplier:   1.5,
+		}
+	}
+
+	t.Run("retries configured 4xx codes and 5xx codes", func(t *testing.T) {
+		responses := []int{
+			http.StatusUnauthorized,
+			http.StatusForbidden,
+			http.StatusNotFound,
+			http.StatusTooManyRequests,
+			http.StatusServiceUnavailable,
+			http.StatusOK,
+		}
+		var mu sync.Mutex
+		var bodies []string
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			mu.Lock()
+			idx := len(bodies)
+			bodies = append(bodies, string(b))
+			mu.Unlock()
+			w.WriteHeader(responses[idx])
+		}))
+		defer s.Close()
+
+		cfg := DefaultClientConfig()
+		cfg.Retries = fastRetries()
+		client := cfg.WithRetryStatusCodes(http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests).Client()
+
+		resp, err := client.Post(s.URL, "application/json", strings.NewReader(`{"hello":"world"}`))
+		require.NoError(t, err)
+		defer ReadAndClose(resp.Body)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, []string{
+			`{"hello":"world"}`,
+			`{"hello":"world"}`,
+			`{"hello":"world"}`,
+			`{"hello":"world"}`,
+			`{"hello":"world"}`,
+			`{"hello":"world"}`,
+		}, bodies)
+	})
+
+	t.Run("does not retry unconfigured 4xx codes like 409 or 400", func(t *testing.T) {
+		for _, status := range []int{http.StatusConflict, http.StatusBadRequest} {
+			var mu sync.Mutex
+			attempts := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				attempts++
+				mu.Unlock()
+				w.WriteHeader(status)
+			}))
+
+			cfg := DefaultClientConfig()
+			cfg.Retries = fastRetries()
+			client := cfg.WithRetryStatusCodes(http.StatusNotFound, http.StatusTooManyRequests).Client()
+
+			resp, err := client.Post(s.URL, "application/json", strings.NewReader(`{}`))
+			s.Close()
+			require.NoError(t, err)
+			ReadAndClose(resp.Body)
+			require.Equal(t, status, resp.StatusCode)
+			mu.Lock()
+			require.Equal(t, 1, attempts)
+			mu.Unlock()
+		}
+	})
+
+	t.Run("WithRetryStatusCodes does not mutate base config and supports chaining", func(t *testing.T) {
+		baseCfg := DefaultClientConfig()
+		baseCfg.Retries = fastRetries()
+		chainedCfg := baseCfg.WithRetryStatusCodes(http.StatusNotFound).WithRetryStatusCodes(http.StatusTooManyRequests)
+		require.Empty(t, baseCfg.Retries.retryStatusCodes)
+		require.True(t, chainedCfg.Retries.retryStatusCodes[http.StatusNotFound])
+		require.True(t, chainedCfg.Retries.retryStatusCodes[http.StatusTooManyRequests])
+
+		responses := []int{http.StatusNotFound, http.StatusTooManyRequests, http.StatusOK}
+		var mu sync.Mutex
+		attempts := 0
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			idx := attempts
+			attempts++
+			mu.Unlock()
+			w.WriteHeader(responses[idx])
+		}))
+		defer s.Close()
+
+		resp, err := chainedCfg.Client().Get(s.URL)
+		require.NoError(t, err)
+		ReadAndClose(resp.Body)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		mu.Lock()
+		require.Equal(t, 3, attempts)
+		mu.Unlock()
 	})
 }

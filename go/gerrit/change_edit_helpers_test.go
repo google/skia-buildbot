@@ -97,7 +97,7 @@ func TestCreateAndEditChange_RetriesDeleteChangeEditEventualConsistency404(t *te
 	}))
 	defer ts.Close()
 
-	client := httputils.DefaultClientConfig().With2xxOnly().WithRetry4XX().Client()
+	client := httputils.DefaultClientConfig().With2xxOnly().WithRetryStatusCodes(gerrit.TransientStatusCodes...).Client()
 	api, err := gerrit.NewGerritWithConfig(gerrit.ConfigChromium, ts.URL, client)
 	require.NoError(t, err)
 

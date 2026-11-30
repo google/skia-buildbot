@@ -264,10 +264,9 @@ func main() {
 
 	// Create HTTP clients for Gerrit and Github.
 
-	// Gerrit sometimes throws 404s for CLs that we've just uploaded, likely
-	// due to eventual consistency. Rather than error out, use an HTTP
-	// client which retries 4XX errors.
-	gerritHttpClient := clientConfig(ts).WithRetry4XX().Client()
+	// Retry transient Gerrit 4xx status codes without retrying non-transient
+	// 4xx errors like 400 or 409.
+	gerritHttpClient := clientConfig(ts).WithRetryStatusCodes(gerrit.TransientStatusCodes...).Client()
 
 	// Instantiate githubClient using the github token secret.
 	var githubHttpClient *http.Client

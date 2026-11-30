@@ -265,8 +265,12 @@ func (r *gerritRoll) withModify(ctx context.Context, action string, expectedLabe
 
 // See documentation for state_machine.RollCLImpl interface.
 func (r *gerritRoll) Close(ctx context.Context, result, msg string) error {
-	sklog.Infof("Closing issue %d (result %q) with message: %s", r.ci.Issue, result, msg)
 	r.result = result
+	if r.IsClosed() {
+		sklog.Infof("Issue %d is already closed; skipping abandon.", r.ci.Issue)
+		return r.Update(ctx)
+	}
+	sklog.Infof("Closing issue %d (result %q) with message: %s", r.ci.Issue, result, msg)
 	return r.withModify(ctx, "close the CL", nil, func() error {
 		return r.g.Abandon(ctx, r.ci, msg)
 	})
@@ -365,15 +369,18 @@ func (r *gerritRoll) RemoveFromCQ(ctx context.Context) error {
 }
 
 // maybeRebaseCL determines whether the CL needs to be rebased and does so if
-// necessary.
-func (r *gerritRoll) maybeRebaseCL(ctx context.Context) error {
+// necessary. Returns true if the CL was abandoned due to a merge conflict,
+// which guards against calling SendToCQ/SendToDryRun if Gerrit returns a stale
+// open status immediately after Abandon.
+func (r *gerritRoll) maybeRebaseCL(ctx context.Context) (bool, error) {
+	abandoned := false
 	head, err := r.gitiles.Details(ctx, r.ci.Branch)
 	if err != nil {
-		return skerr.Wrap(err)
+		return abandoned, skerr.Wrap(err)
 	}
 	rollCommit, err := r.g.GetCommit(ctx, r.ci.Issue, r.ci.Patchsets[len(r.ci.Patchsets)-1].ID)
 	if err != nil {
-		return skerr.Wrap(err)
+		return abandoned, skerr.Wrap(err)
 	}
 	if len(rollCommit.Parents) == 0 {
 		sklog.Errorf("Commit %s returned by Gerrit.GetCommit has no parents.", rollCommit.Commit)
@@ -382,56 +389,70 @@ func (r *gerritRoll) maybeRebaseCL(ctx context.Context) error {
 		if err := r.g.Rebase(ctx, r.ci, "", false); err != nil {
 			if strings.Contains(err.Error(), gerrit.ErrMergeConflict) {
 				if err2 := r.g.Abandon(ctx, r.ci, "Failed to rebase due to merge conflict; closing CL."); err2 != nil {
-					return skerr.Wrapf(err, "failed to rebase due to merge conflict and failed to abandon CL with: %s", err2)
+					return abandoned, skerr.Wrapf(err, "failed to rebase due to merge conflict and failed to abandon CL with: %s", err2)
 				}
+				abandoned = true
 			} else if strings.Contains(err.Error(), gerrit.ErrCannotRebaseMergeCommits) {
 				// Ignore this error; ideally we shouldn't have tried to rebase
 				// the CL.
 				sklog.Warningf("Cannot rebase merge commit; details: %+v", rollCommit)
 			} else {
-				return skerr.Wrap(err)
+				return abandoned, skerr.Wrap(err)
 			}
 		}
-		return r.Update(ctx)
+		return abandoned, r.Update(ctx)
 	}
-	return nil
+	return abandoned, nil
+}
+
+// retry rebases the CL if needed and invokes send, returning an error without
+// calling send if the CL is closed or abandoned due to a merge conflict.
+func (r *gerritRoll) retry(ctx context.Context, action string, expectedLabels map[string]int, isDryRun bool, send func() error) error {
+	if err := errorIfHumanIntervened(r.issue); err != nil {
+		return skerr.Wrap(err)
+	}
+	if r.IsClosed() {
+		return skerr.Fmt("failed to %s: CL %d is already closed", action, r.ci.Issue)
+	}
+	abandoned, err := r.maybeRebaseCL(ctx)
+	if err != nil {
+		if abandoned {
+			return skerr.Wrapf(err, "failed to %s: CL %d was abandoned due to merge conflict, and failed to update CL", action, r.ci.Issue)
+		}
+		if err2 := r.Update(ctx); err2 != nil {
+			return skerr.Wrapf(err, "failed to %s and failed to update CL with: %s", action, err2)
+		}
+		return skerr.Wrap(err)
+	}
+	if abandoned {
+		return skerr.Fmt("failed to %s: CL %d was abandoned due to merge conflict", action, r.ci.Issue)
+	}
+	if r.IsClosed() {
+		return skerr.Fmt("failed to %s: CL %d is closed", action, r.ci.Issue)
+	}
+	if err := send(); err != nil {
+		if err2 := r.Update(ctx); err2 != nil {
+			return skerr.Wrapf(err, "failed to %s and failed to update CL with: %s", action, err2)
+		}
+		return skerr.Wrap(err)
+	}
+	r.issue.IsDryRun = isDryRun
+	r.issue.Attempt++
+	r.issue.AttemptStart = time.Now()
+	return r.update(ctx, expectedLabels)
 }
 
 // See documentation for state_machine.RollCLImpl interface.
 func (r *gerritRoll) RetryCQ(ctx context.Context) error {
-	if err := errorIfHumanIntervened(r.issue); err != nil {
-		return skerr.Wrap(err)
-	}
-	return r.withModify(ctx, "retry the CQ", r.g.Config().SetCqLabels, func() error {
-		if err := r.maybeRebaseCL(ctx); err != nil {
-			return skerr.Wrap(err)
-		}
-		if err := r.g.SendToCQ(ctx, r.ci, "CQ failed but there are no new commits. Retrying..."); err != nil {
-			return skerr.Wrap(err)
-		}
-		r.issue.IsDryRun = false
-		r.issue.Attempt++
-		r.issue.AttemptStart = time.Now()
-		return nil
+	return r.retry(ctx, "retry the CQ", r.g.Config().SetCqLabels, false, func() error {
+		return r.g.SendToCQ(ctx, r.ci, "CQ failed but there are no new commits. Retrying...")
 	})
 }
 
 // See documentation for state_machine.RollCLImpl interface.
 func (r *gerritRoll) RetryDryRun(ctx context.Context) error {
-	if err := errorIfHumanIntervened(r.issue); err != nil {
-		return skerr.Wrap(err)
-	}
-	return r.withModify(ctx, "retry the CQ (dry run)", r.g.Config().SetDryRunLabels, func() error {
-		if err := r.maybeRebaseCL(ctx); err != nil {
-			return skerr.Wrap(err)
-		}
-		if err := r.g.SendToDryRun(ctx, r.ci, "Dry run failed but there are no new commits. Retrying..."); err != nil {
-			return skerr.Wrap(err)
-		}
-		r.issue.IsDryRun = true
-		r.issue.Attempt++
-		r.issue.AttemptStart = time.Now()
-		return nil
+	return r.retry(ctx, "retry the CQ (dry run)", r.g.Config().SetDryRunLabels, true, func() error {
+		return r.g.SendToDryRun(ctx, r.ci, "Dry run failed but there are no new commits. Retrying...")
 	})
 }
 
@@ -668,8 +689,12 @@ func (r *githubRoll) AddComment(ctx context.Context, msg string) error {
 
 // See documentation for state_machine.RollCLImpl interface.
 func (r *githubRoll) Close(ctx context.Context, result, msg string) error {
-	sklog.Infof("Closing pull request %d (result %q) with message: %s", r.pullRequest.GetNumber(), result, msg)
 	r.result = result
+	if r.IsClosed() {
+		sklog.Infof("Pull request %d is already closed; skipping close.", r.pullRequest.GetNumber())
+		return r.Update(ctx)
+	}
+	sklog.Infof("Closing pull request %d (result %q) with message: %s", r.pullRequest.GetNumber(), result, msg)
 	return r.withModify(ctx, "close the pull request", func() error {
 		if err := r.g.AddComment(r.pullRequest.GetNumber(), msg); err != nil {
 			return err

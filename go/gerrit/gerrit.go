@@ -222,6 +222,24 @@ const (
 )
 
 var (
+	// TransientStatusCodes are HTTP 4xx status codes that Gerrit may return
+	// transiently:
+	//   - 401 Unauthorized and 403 Forbidden: may occur when an OAuth2 token
+	//     expires at the boundary due to clock skew or in-flight delay, or during
+	//     transient auth glitches. Subsequent attempts will use a refreshed token
+	//     once the cached token reaches its local expiry (note that genuine
+	//     permission errors will also be retried until backoff expires).
+	//   - 404 Not Found: eventual consistency on newly-uploaded CLs.
+	//   - 429 Too Many Requests: rate limiting.
+	// Non-transient 4xx errors such as 400 Bad Request or 409 Conflict (e.g.
+	// merge conflicts or closed CLs) are excluded.
+	TransientStatusCodes = []int{
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusTooManyRequests,
+	}
+
 	TrivialPatchSetKinds = []string{
 		PatchSetKindTrivialRebase,
 		PatchSetKindNoChange,

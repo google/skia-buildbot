@@ -7,12 +7,14 @@ package codereview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff"
 	"github.com/golang/protobuf/ptypes"
 	github_api "github.com/google/go-github/v29/github"
 	"github.com/stretchr/testify/require"
@@ -29,6 +31,8 @@ import (
 	gerrit_mocks "go.skia.org/infra/go/gerrit/mocks"
 	gerrit_testutils "go.skia.org/infra/go/gerrit/testutils"
 	"go.skia.org/infra/go/github"
+	"go.skia.org/infra/go/gitiles"
+	gitiles_testutils "go.skia.org/infra/go/gitiles/testutils"
 	"go.skia.org/infra/go/mockhttpclient"
 	"go.skia.org/infra/go/now"
 	"go.skia.org/infra/go/testutils"
@@ -1008,4 +1012,325 @@ func TestGerritRollWaitForLabels(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, grTimeout.IsFinished())
 	g.AssertExpectations(t)
+}
+
+func setupGerritRollForTest(t *testing.T, status string, committed, dryRun bool) (RollImpl, *gerrit_mocks.GerritInterface, *rolls_mocks.DB, *mockhttpclient.URLMock, *config.GerritConfig, *gerrit.ChangeInfo, *autoroll.AutoRollIssue) {
+	t.Helper()
+	ctx := context.Background()
+	cfg := &config.GerritConfig{
+		Url:     "https://fake-skia-review.googlesource.com",
+		Project: "skia",
+		Config:  config.GerritConfig_ANDROID,
+	}
+	gc := GerritConfigs[cfg.Config]
+	from := "abcde12345abcde12345abcde12345abcde12345"
+	to := "fghij67890fghij67890fghij67890fghij67890"
+
+	g := gerrit_mocks.NewGerritInterface(t)
+	g.On("Config").Return(gc)
+	g.On("GetRepoUrl").Return(cfg.Url)
+
+	db := rolls_mocks.NewDB(t)
+	db.On("GetRolls", testutils.AnyContext, "test-roller", "").Return(nil, "", nil).Once()
+	recent, err := recent_rolls.NewRecentRolls(ctx, db, "test-roller")
+	require.NoError(t, err)
+
+	ci, issue := makeFakeRoll(t, cfg, 123, from, to, dryRun)
+	ci.Branch = "main"
+	ci.Status = status
+	ci.Committed = committed
+	g.On("GetIssueProperties", testutils.AnyContext, int64(123)).Return(ci, nil).Once()
+
+	urlMock := mockhttpclient.NewURLMock()
+	gr, err := newGerritRoll(ctx, cfg, issue, g, urlMock.Client(), recent, "http://issue/", &revision.Revision{Id: from}, &revision.Revision{Id: to}, false, nil)
+	require.NoError(t, err)
+	return gr, g, db, urlMock, cfg, ci, issue
+}
+
+func mockGitilesHead(t *testing.T, urlMock *mockhttpclient.URLMock, cfg *config.GerritConfig, ci *gerrit.ChangeInfo, commitHash string) {
+	t.Helper()
+	gitiles_testutils.MockGetCommit(t, urlMock, cfg.Url+"/"+ci.Project, ci.Branch, &gitiles.Commit{
+		Commit: commitHash,
+		Author: &gitiles.Author{
+			Name:  "Author",
+			Email: "author@example.com",
+			Time:  time.Now().UTC().Format(gitiles.DateFormatNoTZ),
+		},
+		Committer: &gitiles.Author{
+			Name:  "Committer",
+			Email: "committer@example.com",
+			Time:  time.Now().UTC().Format(gitiles.DateFormatNoTZ),
+		},
+		Message: "Commit on main",
+	})
+}
+
+func mockGerritUpdate(t *testing.T, g *gerrit_mocks.GerritInterface, db *rolls_mocks.DB, cfg *config.GerritConfig, issue *autoroll.AutoRollIssue, status string, committed, dryRun bool) {
+	t.Helper()
+	ciUpdated, _ := makeFakeRoll(t, cfg, issue.Issue, issue.RollingFrom, issue.RollingTo, dryRun)
+	ciUpdated.Branch = "main"
+	ciUpdated.Status = status
+	ciUpdated.Committed = committed
+	g.On("GetIssueProperties", testutils.AnyContext, issue.Issue).Return(ciUpdated, nil).Once()
+	db.On("Put", testutils.AnyContext, "test-roller", issue).Return(nil).Once()
+	db.On("GetRolls", testutils.AnyContext, "test-roller", "").Return([]*autoroll.AutoRollIssue{issue}, "", nil).Once()
+}
+
+func TestGerritRollRetryAfterMergeConflict(t *testing.T) {
+	ctx := context.Background()
+
+	runTest := func(t *testing.T, dryRun bool) {
+		gr, g, db, urlMock, cfg, ci, issue := setupGerritRollForTest(t, gerrit.ChangeStatusNew, false, dryRun)
+
+		// Mock gitiles HEAD moving ahead of the roll commit's parent so rebase is attempted.
+		mockGitilesHead(t, urlMock, cfg, ci, "new-head-hash")
+		g.On("GetCommit", testutils.AnyContext, int64(123), "1").Return(&gerrit.CommitInfo{
+			Commit: "roll-commit-hash",
+			Parents: []*gerrit.CommitInfo{
+				{Commit: "old-parent-hash"},
+			},
+		}, nil).Once()
+		g.On("Rebase", testutils.AnyContext, ci, "", false).Return(errors.New("409: Change 123 could not be rebased due to a " + gerrit.ErrMergeConflict)).Once()
+		g.On("Abandon", testutils.AnyContext, ci, "Failed to rebase due to merge conflict; closing CL.").Return(nil).Once()
+		mockGerritUpdate(t, g, db, cfg, issue, gerrit.ChangeStatusAbandoned, false, dryRun)
+
+		// Neither SendToDryRun nor SendToCQ is mocked; calling either would fail the test.
+		var err error
+		if dryRun {
+			err = gr.RetryDryRun(ctx)
+		} else {
+			err = gr.RetryCQ(ctx)
+		}
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "abandoned due to merge conflict")
+		require.True(t, gr.IsClosed())
+		require.Equal(t, 0, gr.Attempt())
+		g.AssertExpectations(t)
+		db.AssertExpectations(t)
+		require.True(t, urlMock.Empty())
+	}
+
+	t.Run("RetryDryRun", func(t *testing.T) {
+		runTest(t, true)
+	})
+	t.Run("RetryCQ", func(t *testing.T) {
+		runTest(t, false)
+	})
+}
+
+func TestGerritRollRetryClosedCL(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("already closed on entry", func(t *testing.T) {
+		gr, g, db, urlMock, _, _, _ := setupGerritRollForTest(t, gerrit.ChangeStatusAbandoned, false, false)
+		require.True(t, gr.IsClosed())
+
+		err := gr.RetryCQ(ctx)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "already closed")
+		require.Equal(t, 0, gr.Attempt())
+		g.AssertExpectations(t)
+		db.AssertExpectations(t)
+		require.True(t, urlMock.Empty())
+	})
+
+	t.Run("closed concurrently before rebase", func(t *testing.T) {
+		gr, g, db, urlMock, cfg, ci, issue := setupGerritRollForTest(t, gerrit.ChangeStatusNew, false, false)
+
+		mockGitilesHead(t, urlMock, cfg, ci, "new-head-hash")
+		g.On("GetCommit", testutils.AnyContext, int64(123), "1").Return(&gerrit.CommitInfo{
+			Commit: "roll-commit-hash",
+			Parents: []*gerrit.CommitInfo{
+				{Commit: "old-parent-hash"},
+			},
+		}, nil).Once()
+		g.On("Rebase", testutils.AnyContext, ci, "", false).Return(errors.New("409: change is abandoned")).Once()
+		mockGerritUpdate(t, g, db, cfg, issue, gerrit.ChangeStatusAbandoned, false, false)
+
+		err := gr.RetryCQ(ctx)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "change is abandoned")
+		require.True(t, gr.IsClosed())
+		require.Equal(t, 0, gr.Attempt())
+		g.AssertExpectations(t)
+		db.AssertExpectations(t)
+		require.True(t, urlMock.Empty())
+	})
+
+	t.Run("closed concurrently before send", func(t *testing.T) {
+		gr, g, db, urlMock, cfg, ci, issue := setupGerritRollForTest(t, gerrit.ChangeStatusNew, false, true)
+
+		mockGitilesHead(t, urlMock, cfg, ci, "same-head-hash")
+		g.On("GetCommit", testutils.AnyContext, int64(123), "1").Return(&gerrit.CommitInfo{
+			Commit: "roll-commit-hash",
+			Parents: []*gerrit.CommitInfo{
+				{Commit: "same-head-hash"},
+			},
+		}, nil).Once()
+		g.On("SendToDryRun", testutils.AnyContext, ci, "Dry run failed but there are no new commits. Retrying...").Return(errors.New("409: change is abandoned")).Once()
+		mockGerritUpdate(t, g, db, cfg, issue, gerrit.ChangeStatusAbandoned, false, true)
+
+		err := gr.RetryDryRun(ctx)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "change is abandoned")
+		require.True(t, gr.IsClosed())
+		require.Equal(t, 0, gr.Attempt())
+		g.AssertExpectations(t)
+		db.AssertExpectations(t)
+		require.True(t, urlMock.Empty())
+	})
+}
+
+func TestGerritRollCloseAlreadyClosed(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name      string
+		status    string
+		committed bool
+		closeRes  string
+		closeMsg  string
+	}{
+		{
+			name:      "already abandoned",
+			status:    gerrit.ChangeStatusAbandoned,
+			committed: false,
+			closeRes:  autoroll.ROLL_RESULT_FAILURE,
+			closeMsg:  "Commit queue failed; closing this roll.",
+		},
+		{
+			name:      "already merged",
+			status:    gerrit.ChangeStatusMerged,
+			committed: true,
+			closeRes:  autoroll.ROLL_RESULT_DRY_RUN_SUCCESS,
+			closeMsg:  "Repo has passed rev; will open a new dry run.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gr, g, db, _, cfg, _, issue := setupGerritRollForTest(t, tc.status, tc.committed, true)
+			require.True(t, gr.IsClosed())
+
+			// Abandon is not mocked; calling it on an already-closed CL would fail the test.
+			mockGerritUpdate(t, g, db, cfg, issue, tc.status, tc.committed, true)
+
+			require.NoError(t, gr.Close(ctx, tc.closeRes, tc.closeMsg))
+			require.True(t, gr.IsClosed())
+			require.Equal(t, tc.closeRes, issue.Result)
+			g.AssertExpectations(t)
+			db.AssertExpectations(t)
+		})
+	}
+}
+
+func TestGithubRollCloseAlreadyClosed(t *testing.T) {
+	origBackOff := GithubBackOffConfig
+	GithubBackOffConfig = &backoff.ExponentialBackOff{
+		InitialInterval:     time.Millisecond,
+		RandomizationFactor: 0,
+		Multiplier:          1.5,
+		MaxInterval:         5 * time.Millisecond,
+		MaxElapsedTime:      50 * time.Millisecond,
+		Clock:               backoff.SystemClock,
+	}
+	t.Cleanup(func() {
+		GithubBackOffConfig = origBackOff
+	})
+
+	ctx := context.Background()
+	from := "abcde12345abcde12345abcde12345abcde12345"
+	fromRev := &revision.Revision{Id: from}
+	to := "fghij67890fghij67890fghij67890fghij67890"
+	toRev := &revision.Revision{Id: to}
+	ghCfg := &config.GitHubConfig{
+		RepoOwner: "owner",
+		RepoName:  "repo",
+	}
+
+	for _, tc := range []struct {
+		name     string
+		merged   bool
+		closeRes string
+		closeMsg string
+	}{
+		{
+			name:     "already closed",
+			merged:   false,
+			closeRes: autoroll.ROLL_RESULT_FAILURE,
+			closeMsg: "Commit queue failed; closing this roll.",
+		},
+		{
+			name:     "already merged",
+			merged:   true,
+			closeRes: autoroll.ROLL_RESULT_DRY_RUN_SUCCESS,
+			closeMsg: "Repo has passed rev; will open a new dry run.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			urlMock := mockhttpclient.NewURLMock()
+			ghClient, err := github.NewGitHub(ctx, ghCfg.RepoOwner, ghCfg.RepoName, urlMock.Client())
+			require.NoError(t, err)
+
+			db := rolls_mocks.NewDB(t)
+			db.On("GetRolls", testutils.AnyContext, "test-roller", "").Return(nil, "", nil).Once()
+			recent, err := recent_rolls.NewRecentRolls(ctx, db, "test-roller")
+			require.NoError(t, err)
+
+			prNum := 123
+			commitsCount := 1
+			headSHA := "deadbeef"
+			title := "Roll deps"
+			login := "roller-bot"
+			createdAt := time.Now().UTC().Add(-time.Hour).Round(time.Second)
+			updatedAt := time.Now().UTC().Round(time.Second)
+			state := github.CLOSED_STATE
+			merged := tc.merged
+			pr := &github_api.PullRequest{
+				Number:    &prNum,
+				State:     &state,
+				Merged:    &merged,
+				Commits:   &commitsCount,
+				Title:     &title,
+				CreatedAt: &createdAt,
+				UpdatedAt: &updatedAt,
+				Head:      &github_api.PullRequestBranch{SHA: &headSHA},
+				User:      &github_api.User{Login: &login},
+			}
+			prJSON := []byte(testutils.MarshalJSON(t, pr))
+			checksJSON := []byte(testutils.MarshalJSON(t, &github_api.ListCheckRunsResults{}))
+			statusJSON := []byte(testutils.MarshalJSON(t, &github_api.CombinedStatus{}))
+			commitsJSON := []byte(testutils.MarshalJSON(t, []*github_api.RepositoryCommit{
+				{Author: &github_api.User{Login: &login}},
+			}))
+
+			mockPRFetch := func() {
+				urlMock.MockOnce("https://api.github.com/repos/owner/repo/pulls/123", mockhttpclient.MockGetDialogue(prJSON))
+				urlMock.MockOnce("https://api.github.com/repos/owner/repo/commits/deadbeef/check-runs", mockhttpclient.MockGetDialogue(checksJSON))
+				urlMock.MockOnce("https://api.github.com/repos/owner/repo/commits/deadbeef/status", mockhttpclient.MockGetDialogue(statusJSON))
+				urlMock.MockOnce("https://api.github.com/repos/owner/repo/pulls/123/commits?per_page=50", mockhttpclient.MockGetDialogue(commitsJSON))
+			}
+
+			issue := &autoroll.AutoRollIssue{
+				Issue:       int64(prNum),
+				IsDryRun:    true,
+				RollingFrom: from,
+				RollingTo:   to,
+			}
+			mockPRFetch()
+			gr, err := newGithubRoll(ctx, issue, ghClient, recent, "https://github.com/owner/repo/pull/", ghCfg, fromRev, toRev, nil)
+			require.NoError(t, err)
+			require.True(t, gr.IsClosed())
+
+			// Neither AddComment nor ClosePullRequest is mocked; calling either
+			// on an already-closed PR would fail the test.
+			mockPRFetch()
+			db.On("Put", testutils.AnyContext, "test-roller", issue).Return(nil).Once()
+			db.On("GetRolls", testutils.AnyContext, "test-roller", "").Return([]*autoroll.AutoRollIssue{issue}, "", nil).Once()
+
+			require.NoError(t, gr.Close(ctx, tc.closeRes, tc.closeMsg))
+			require.True(t, gr.IsClosed())
+			require.Equal(t, tc.closeRes, issue.Result)
+			db.AssertExpectations(t)
+			require.True(t, urlMock.Empty())
+		})
+	}
 }
