@@ -585,6 +585,7 @@ func (rApi regressionsApi) triageHandler(w http.ResponseWriter, r *http.Request)
 		err = rApi.regStore.TriageHigh(ctx, detail.CommitNumber, key, tr.Triage)
 	}
 
+	recordTriageAction(legacyTriageAction(tr.Triage.Status), triageBackendSkia, 1, err != nil)
 	if err != nil {
 		httputils.ReportError(w, err, "Failed to triage.", http.StatusInternalServerError)
 		return

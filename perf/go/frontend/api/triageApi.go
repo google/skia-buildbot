@@ -167,6 +167,7 @@ func (api triageApi) FileNewBug(w http.ResponseWriter, r *http.Request) {
 		cleanMsg := cleanErrorMsg(err)
 		resp = &SkiaFileBugResponse{Error: cleanMsg}
 	}
+	recordTriageAction(triageActionFileBug, api.triageBackendName(triageBackend), len(fileBugRequest.Keys), err != nil || resp.Error != "")
 
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		httputils.ReportError(w, err, "Failed to encode JSON on file bug response.", http.StatusInternalServerError)
@@ -229,6 +230,7 @@ func (api triageApi) EditAnomalies(w http.ResponseWriter, r *http.Request) {
 		cleanMsg := cleanErrorMsg(err)
 		resp = &EditAnomaliesResponse{Error: cleanMsg}
 	}
+	recordTriageAction(editAnomaliesTriageAction(editAnomaliesRequest.Action), api.triageBackendName(triageBackend), len(editAnomaliesRequest.Keys), err != nil || resp.Error != "")
 
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		httputils.ReportError(w, err, "Failed to encode JSON on edit anomalies response.", http.StatusInternalServerError)
@@ -269,6 +271,7 @@ func (api triageApi) AssociateAlerts(w http.ResponseWriter, r *http.Request) {
 		cleanMsg := cleanErrorMsg(err)
 		resp = &SkiaAssociateBugResponse{Error: cleanMsg}
 	}
+	recordTriageAction(triageActionAssociateBug, api.triageBackendName(triageBackend), len(associateBugRequest.Keys), err != nil || resp.Error != "")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		httputils.ReportError(w, err, "Failed to encode JSON on associate bug response.", http.StatusInternalServerError)
 		return
