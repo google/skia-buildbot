@@ -9,7 +9,7 @@ import (
 var deps = deps_parser.DepsEntries{
 	"chromium.googlesource.com/chromium/tools/depot_tools": {
 		Id:      "chromium.googlesource.com/chromium/tools/depot_tools",
-		Version: "2e69d2953ddf4a4c671c701773991ff68475db00",
+		Version: "82ce5edfbbb5fceb92ad43f5a5f1c91cd2cbb2a5",
 		Path:    "depot_tools",
 	},
 }
