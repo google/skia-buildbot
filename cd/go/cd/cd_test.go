@@ -57,6 +57,9 @@ To https://my-project.googlesource.com/my-repo.git
 `
 	const expect = "https://my-project-review.googlesource.com/c/my-repo/+/12345"
 	require.Equal(t, expect, uploadedCLRegex.FindString(logOutput))
+
+	const subjectWithDigits = "remote:   https://skia-review.googlesource.com/c/k8s-config/+/1446484 Promote perfserver to prod for 91216734f023 [NEW]\n"
+	require.Equal(t, "https://skia-review.googlesource.com/c/k8s-config/+/1446484", uploadedCLRegex.FindString(subjectWithDigits))
 }
 
 func TestMatchDockerImagesToGitCommits(t *testing.T) {
@@ -284,7 +287,7 @@ func TestMaybeUploadCL_AppendsCommitBodyAndUsesPushTarget(t *testing.T) {
 				ctx = td.WithExecRunFn(ctx, mockExec.Run)
 				ctx = rubberstamper.WithDeterministicChangeID(ctx, fakeChangeID)
 
-				err := MaybeUploadCL(ctx, "/tmp/checkout", "Promote perfserver to prod", "OVERALL: PASS\n\nCommit range: https://skia.googlesource.com/buildbot/+log/aaa..bbb", "", "", "", "", tc.pushTarget)
+				err := MaybeUploadCL(ctx, "/tmp/checkout", "Promote perfserver to prod", "OVERALL: PASS\n\nCommit range: https://skia.googlesource.com/buildbot/+log/aaa..bbb", "", "", "", "", tc.pushTarget, nil)
 				require.NoError(t, err)
 
 				exec_testutils.AssertCommandsMatch(t, [][]string{

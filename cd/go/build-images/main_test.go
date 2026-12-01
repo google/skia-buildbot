@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.skia.org/infra/go/exec"
@@ -130,4 +132,135 @@ func commandCollectorWithStubbedGit(ctx context.Context, extraMatchers ...comman
 		return nil
 	})
 	return &mock, ctx
+}
+
+func TestNewCLDedupOptions(t *testing.T) {
+	ts := FakeTokenSource(time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC))
+
+	t.Run("empty_topic_returns_nil_without_running_git", func(t *testing.T) {
+		res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+			mockExec, ctx := commandCollectorWithStubbedGit(ctx)
+			ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+			opts, err := newCLDedupOptions(ctx, "/tmp/checkout", ts, "")
+			require.NoError(t, err)
+			assert.Nil(t, opts)
+			assert.Empty(t, mockExec.Commands())
+			return nil
+		})
+		require.Empty(t, res.Errors)
+		require.Empty(t, res.Exceptions)
+	})
+
+	t.Run("valid_remote_populates_dedup_options", func(t *testing.T) {
+		res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+			mockExec, ctx := commandCollectorWithStubbedGit(ctx, gitMatcher(func(cmd *exec.Command) error {
+				if len(cmd.Args) == 3 && cmd.Args[0] == "remote" && cmd.Args[1] == "get-url" && cmd.Args[2] == "origin" {
+					_, _ = cmd.CombinedOutput.Write([]byte("https://skia.googlesource.com/k8s-config.git\n"))
+				}
+				return nil
+			}))
+			ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+			opts, err := newCLDedupOptions(ctx, "/tmp/checkout", ts, "perfserver-prod")
+			require.NoError(t, err)
+			require.NotNil(t, opts)
+			assert.NotNil(t, opts.Gerrit)
+			assert.Equal(t, "https://skia-review.googlesource.com/c/123", opts.Gerrit.Url(123))
+			assert.Equal(t, "self", opts.Owner)
+			assert.Equal(t, "k8s-config", opts.Project)
+			assert.Equal(t, "perfserver-prod", opts.Topic)
+
+			testutils.AssertCommandsMatch(t, [][]string{
+				{fakeGitPath, "--version"},
+				{fakeGitPath, "remote", "get-url", "origin"},
+			}, mockExec.Commands())
+			return nil
+		})
+		require.Empty(t, res.Errors)
+		require.Empty(t, res.Exceptions)
+	})
+
+	t.Run("git_remote_get_url_failure_returns_error", func(t *testing.T) {
+		res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+			mockExec, ctx := commandCollectorWithStubbedGit(ctx, gitMatcher(func(cmd *exec.Command) error {
+				if len(cmd.Args) == 3 && cmd.Args[0] == "remote" && cmd.Args[1] == "get-url" && cmd.Args[2] == "origin" {
+					return errors.New("not a git repo")
+				}
+				return nil
+			}))
+			ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+			opts, err := newCLDedupOptions(ctx, "/tmp/checkout", ts, "perfserver-prod")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "not a git repo")
+			assert.Nil(t, opts)
+			return nil
+		})
+		require.Empty(t, res.Errors)
+		require.Empty(t, res.Exceptions)
+	})
+
+	t.Run("invalid_remote_returns_error", func(t *testing.T) {
+		res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+			mockExec, ctx := commandCollectorWithStubbedGit(ctx, gitMatcher(func(cmd *exec.Command) error {
+				if len(cmd.Args) == 3 && cmd.Args[0] == "remote" && cmd.Args[1] == "get-url" && cmd.Args[2] == "origin" {
+					_, _ = cmd.CombinedOutput.Write([]byte("https://github.com/google/skia.git\n"))
+				}
+				return nil
+			}))
+			ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+			opts, err := newCLDedupOptions(ctx, "/tmp/checkout", ts, "perfserver-prod")
+			require.Error(t, err)
+			assert.Nil(t, opts)
+			return nil
+		})
+		require.Empty(t, res.Errors)
+		require.Empty(t, res.Exceptions)
+	})
+}
+
+func TestWithPermanentNoNewChanges(t *testing.T) {
+	t.Run("no_new_changes_git_push_runs_only_once", func(t *testing.T) {
+		attempts := 0
+		ctx := exec.NewContext(context.Background(), func(_ context.Context, cmd *exec.Command) error {
+			attempts++
+			if cmd.CombinedOutput != nil {
+				_, _ = cmd.CombinedOutput.Write([]byte(" ! [remote rejected] HEAD -> refs/for/main (no new changes)\n"))
+			}
+			return errors.New("exit status 1")
+		})
+		ctx = withPermanentNoNewChanges(ctx)
+		ctx = exec.WithRetryContext(ctx, backoff.WithMaxRetries(&backoff.ZeroBackOff{}, 3))
+
+		output, err := exec.RunCwd(ctx, "/tmp/checkout", fakeGitPath, "push", "origin", "HEAD:refs/for/main")
+		require.Error(t, err)
+		assert.Contains(t, output, "(no new changes)")
+		assert.Equal(t, 1, attempts)
+	})
+
+	t.Run("transient_git_push_error_is_retried", func(t *testing.T) {
+		attempts := 0
+		ctx := exec.NewContext(context.Background(), func(_ context.Context, cmd *exec.Command) error {
+			attempts++
+			if attempts < 3 {
+				if cmd.CombinedOutput != nil {
+					_, _ = cmd.CombinedOutput.Write([]byte("fatal: unable to access remote: 503\n"))
+				}
+				return errors.New("exit status 128")
+			}
+			if cmd.CombinedOutput != nil {
+				_, _ = cmd.CombinedOutput.Write([]byte("remote:   https://skia-review.googlesource.com/c/k8s-config/+/1001\n"))
+			}
+			return nil
+		})
+		ctx = withPermanentNoNewChanges(ctx)
+		ctx = exec.WithRetryContext(ctx, backoff.WithMaxRetries(&backoff.ZeroBackOff{}, 3))
+
+		output, err := exec.RunCwd(ctx, "/tmp/checkout", fakeGitPath, "push", "origin", "HEAD:refs/for/main")
+		require.NoError(t, err)
+		assert.Contains(t, output, "https://skia-review.googlesource.com/c/k8s-config/+/1001")
+		assert.Equal(t, 3, attempts)
+	})
 }

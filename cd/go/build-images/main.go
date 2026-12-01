@@ -17,12 +17,14 @@ package main
 */
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -31,6 +33,7 @@ import (
 	"go.skia.org/infra/cd/go/cd"
 	"go.skia.org/infra/go/docker"
 	"go.skia.org/infra/go/exec"
+	"go.skia.org/infra/go/gerrit"
 	"go.skia.org/infra/go/git"
 	"go.skia.org/infra/go/gitauth"
 	"go.skia.org/infra/go/httputils"
@@ -38,6 +41,7 @@ import (
 	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/task_driver/go/lib/git_steps"
 	"go.skia.org/infra/task_driver/go/td"
+	"golang.org/x/oauth2"
 )
 
 func main() {
@@ -46,6 +50,7 @@ func main() {
 		flagCommit             = "commit"
 		flagCommitBodyFile     = "commit-body-file"
 		flagCommitSubject      = "commit-subject"
+		flagDedupTopic         = "dedup-topic"
 		flagEmail              = "email"
 		flagExtraBazelArg      = "extra-bazel-arg"
 		flagFreezeFile         = "freeze-file"
@@ -228,8 +233,17 @@ func main() {
 						Usage:    "Fallback reviewer email address when rotation lookup fails or returns nobody (repeatable).",
 						Required: false,
 					},
+					&cli.StringFlag{
+						Name:     flagDedupTopic,
+						Usage:    "Optional Gerrit topic used to reuse the newest open CL in the topic and abandon extra open duplicates.",
+						Required: false,
+					},
 				},
 				Action: func(ctx *cli.Context) error {
+					dedupTopic := ctx.String(flagDedupTopic)
+					if err := cd.ValidateDedupTopic(dedupTopic); err != nil {
+						return td.FailStep(ctx.Context, err)
+					}
 					cwd, err := os.Getwd()
 					if err != nil {
 						return skerr.Wrap(err)
@@ -254,7 +268,11 @@ func main() {
 					if _, err := gitauth.New(ctx.Context, ts, "/tmp/.gitcookies", true, ctx.String(flagEmail)); err != nil {
 						return td.FailStep(ctx.Context, err)
 					}
-					return cd.MaybeUploadCL(ctx.Context, cwd, ctx.String(flagCommitSubject), commitBody, ctx.String(flagSourceRepo), ctx.String(flagSourceCommit), ctx.String(flagLouhiPubSubProject), ctx.String(flagLouhiExecutionID), pushTarget)
+					dedup, err := newCLDedupOptions(ctx.Context, cwd, ts, dedupTopic)
+					if err != nil {
+						return td.FailStep(ctx.Context, err)
+					}
+					return cd.MaybeUploadCL(ctx.Context, cwd, ctx.String(flagCommitSubject), commitBody, ctx.String(flagSourceRepo), ctx.String(flagSourceCommit), ctx.String(flagLouhiPubSubProject), ctx.String(flagLouhiExecutionID), pushTarget, dedup)
 				},
 			},
 		},
@@ -270,6 +288,10 @@ func main() {
 	local := true
 	ctx := td.StartRun(&fakeProjectId, &fakeTaskId, &fakeTaskName, &output, &local)
 	defer td.EndRun(ctx)
+
+	// Wrap ctx before exec.WithRetryContext so backoff.Permanent is evaluated
+	// inside the retry loop rather than outside it.
+	ctx = withPermanentNoNewChanges(ctx)
 
 	// Enable retries with backoff for all commands.
 	ctx = exec.WithRetryContext(ctx, &backoff.ExponentialBackOff{
@@ -365,4 +387,76 @@ func shallowClone(ctx context.Context, repoURL, commit string) (string, error) {
 		return "", td.FailStep(ctx, err)
 	}
 	return checkoutDir, nil
+}
+
+type syncedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// withPermanentNoNewChanges marks Gerrit's "(no new changes)" git push
+// rejection as a permanent backoff error so exec.WithRetryContext does not
+// retry an already-up-to-date CL for 15 minutes.
+func withPermanentNoNewChanges(ctx context.Context) context.Context {
+	parent := exec.GetRunFn(ctx)
+	return exec.NewContext(ctx, func(ctx context.Context, c *exec.Command) error {
+		if len(c.Args) == 0 || c.Args[0] != "push" {
+			return parent(ctx, c)
+		}
+		var buf syncedBuffer
+		cmdCopy := *c
+		if cmdCopy.CombinedOutput != nil {
+			cmdCopy.CombinedOutput = io.MultiWriter(cmdCopy.CombinedOutput, &buf)
+		} else {
+			cmdCopy.CombinedOutput = &buf
+		}
+		err := parent(ctx, &cmdCopy)
+		if err != nil && cd.IsNoNewChangesPushError(buf.String(), err) {
+			return backoff.Permanent(err)
+		}
+		return err
+	})
+}
+
+func newCLDedupOptions(ctx context.Context, checkoutDir string, ts oauth2.TokenSource, dedupTopic string) (*cd.CLDedupOptions, error) {
+	if dedupTopic == "" {
+		return nil, nil
+	}
+	gitExec, err := git.Executable(ctx)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	remoteURL, err := exec.RunCwd(ctx, checkoutDir, gitExec, "remote", "get-url", git.DefaultRemote)
+	if err != nil {
+		return nil, skerr.Wrapf(err, "getting %q remote URL", git.DefaultRemote)
+	}
+	gerritURL, project, err := cd.ParseGerritRepoURL(remoteURL)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	// Omit With2xxOnly because go/gerrit inspects non-2xx HTTP status codes
+	// and response bodies directly.
+	httpClient := httputils.DefaultClientConfig().WithTokenSource(ts).Client()
+	gerritClient, err := gerrit.NewGerrit(gerritURL, httpClient)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	return &cd.CLDedupOptions{
+		Gerrit:  gerritClient,
+		Owner:   "self",
+		Project: project,
+		Topic:   dedupTopic,
+	}, nil
 }

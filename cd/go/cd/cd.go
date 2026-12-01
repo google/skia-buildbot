@@ -16,6 +16,7 @@ import (
 	"go.skia.org/infra/cd/go/stages"
 	"go.skia.org/infra/go/docker"
 	"go.skia.org/infra/go/exec"
+	"go.skia.org/infra/go/gerrit"
 	"go.skia.org/infra/go/gerrit/rubberstamper"
 	"go.skia.org/infra/go/git"
 	"go.skia.org/infra/go/gitiles"
@@ -29,7 +30,9 @@ import (
 	"go.skia.org/infra/task_driver/go/td"
 )
 
-var uploadedCLRegex = regexp.MustCompile(`https://.*review\.googlesource\.com.*\d+`)
+var (
+	uploadedCLRegex = regexp.MustCompile(`https://\S*review\.googlesource\.com/\S*\d+`)
+)
 
 // ResolveReviewersPushTarget builds the Gerrit push refspec for the given
 // reviewer emails or rotation URLs, falling back to backupReviewers if rotation
@@ -92,10 +95,26 @@ func ResolveReviewersPushTarget(client *http.Client, reviewerSources, backupRevi
 // srcCommit are provided, a link back to the source commit is added to the
 // commit message. If commitBody is non-empty, it is appended before Change-Id.
 // If louhiPubsubProject and louhiExecutionID are provided, a pub/sub message
-// is sent after the CL is uploaded.
-func MaybeUploadCL(ctx context.Context, checkoutDir, commitSubject, commitBody, srcRepo, srcCommit, louhiPubsubProject, louhiExecutionID, pushTarget string) error {
+// is sent after the CL is uploaded. If dedup is non-nil with a non-empty Topic,
+// the newest open CL in that topic is updated in place by reusing its Change-Id
+// and any extra open duplicates are abandoned.
+func MaybeUploadCL(ctx context.Context, checkoutDir, commitSubject, commitBody, srcRepo, srcCommit, louhiPubsubProject, louhiExecutionID, pushTarget string, dedup *CLDedupOptions) error {
 	ctx = td.StartStep(ctx, td.Props("MaybeUploadCL"))
 	defer td.EndStep(ctx)
+
+	dedupEnabled := dedup != nil && dedup.Topic != ""
+	if dedupEnabled {
+		if err := ValidateDedupTopic(dedup.Topic); err != nil {
+			return skerr.Wrap(err)
+		}
+		if dedup.Gerrit == nil || dedup.Project == "" {
+			return skerr.Fmt("dedup requires non-nil Gerrit client and non-empty Project")
+		}
+	}
+
+	if pushTarget == "" {
+		pushTarget = rubberstamper.PushRequestAutoSubmit
+	}
 
 	gitExec, err := git.Executable(ctx)
 	if err != nil {
@@ -110,7 +129,17 @@ func MaybeUploadCL(ctx context.Context, checkoutDir, commitSubject, commitBody, 
 	if strings.TrimSpace(diffOutput) == "" {
 		return nil // No diffs, no CL
 	}
-	// There were diffs, so create a CL.
+
+	var reuseCL *gerrit.ChangeInfo
+	var duplicateCLs []*gerrit.ChangeInfo
+	if dedupEnabled {
+		reuseCL, duplicateCLs, err = findOpenCLsForDedup(ctx, pushTarget, dedup)
+		if err != nil {
+			return skerr.Wrap(err)
+		}
+	}
+
+	// There were diffs, so create or update a CL.
 
 	// Build the commit message.
 	commitMsg := commitSubject
@@ -138,25 +167,37 @@ func MaybeUploadCL(ctx context.Context, checkoutDir, commitSubject, commitBody, 
 	if trimmedBody := strings.TrimSpace(commitBody); trimmedBody != "" {
 		commitMsg += trimmedBody + "\n\n"
 	}
-	commitMsg += rubberstamper.RandomChangeID(ctx)
-
-	if pushTarget == "" {
-		pushTarget = rubberstamper.PushRequestAutoSubmit
+	if reuseCL != nil {
+		commitMsg += "Change-Id: " + reuseCL.ChangeId
+	} else {
+		commitMsg += rubberstamper.RandomChangeID(ctx)
 	}
 
-	// Commit and push.
+	if dedupEnabled {
+		pushTarget = appendTopicToPushTarget(pushTarget, dedup.Topic)
+	}
+
+	// Commit and push before abandoning duplicate CLs so a push failure never
+	// leaves zero open CLs.
 	if _, err := exec.RunCwd(ctx, checkoutDir, gitExec, "commit", "-a", "-m", commitMsg); err != nil {
 		return skerr.Wrap(err)
 	}
 	output, err := exec.RunCwd(ctx, checkoutDir, gitExec, "push", git.DefaultRemote, pushTarget)
+	var uploadedCLURL string
 	if err != nil {
-		return skerr.Wrap(err)
+		if reuseCL == nil || !IsNoNewChangesPushError(output, err) {
+			return skerr.Wrap(err)
+		}
+		uploadedCLURL = dedup.Gerrit.Url(reuseCL.Issue)
+		sklog.Infof("Open CL %s already has identical commit and tree for topic %q; no new patchset needed.", uploadedCLURL, dedup.Topic)
+	} else {
+		uploadedCLURL = uploadedCLRegex.FindString(output)
 	}
 
-	// Send a pub/sub message.
+	// Send the Louhi pub/sub notification before abandoning duplicate CLs so a
+	// transient abandon failure does not prevent Louhi from recording the CL.
 	if louhiPubsubProject != "" && louhiExecutionID != "" {
-		match := uploadedCLRegex.FindString(output)
-		if match == "" {
+		if uploadedCLURL == "" {
 			return skerr.Fmt("Failed to parse CL link from:\n%s", output)
 		}
 		sender, err := pubsub.NewPubSubSender(ctx, louhiPubsubProject)
@@ -165,9 +206,19 @@ func MaybeUploadCL(ctx context.Context, checkoutDir, commitSubject, commitBody, 
 		}
 		if err := sender.Send(ctx, &louhi.Notification{
 			EventAction:         louhi.EventAction_CREATED_ARTIFACT,
-			GeneratedCls:        []string{match},
+			GeneratedCls:        []string{uploadedCLURL},
 			PipelineExecutionId: louhiExecutionID,
 		}); err != nil {
+			return skerr.Wrap(err)
+		}
+	}
+
+	if len(duplicateCLs) > 0 {
+		abandonMsg := fmt.Sprintf("Superseded by newer changes for topic %s.", dedup.Topic)
+		if uploadedCLURL != "" {
+			abandonMsg = fmt.Sprintf("Superseded by %s for topic %s.", uploadedCLURL, dedup.Topic)
+		}
+		if err := abandonSupersededCLs(ctx, dedup.Gerrit, duplicateCLs, abandonMsg); err != nil {
 			return skerr.Wrap(err)
 		}
 	}

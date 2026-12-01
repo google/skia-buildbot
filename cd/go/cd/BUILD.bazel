@@ -3,13 +3,17 @@ load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "cd",
-    srcs = ["cd.go"],
+    srcs = [
+        "cd.go",
+        "dedup.go",
+    ],
     importpath = "go.skia.org/infra/cd/go/cd",
     visibility = ["//visibility:public"],
     deps = [
         "//cd/go/stages",
         "//go/docker",
         "//go/exec",
+        "//go/gerrit",
         "//go/gerrit/rubberstamper",
         "//go/git",
         "//go/gitiles",
@@ -26,13 +30,18 @@ go_library(
 
 go_test(
     name = "cd_test",
-    srcs = ["cd_test.go"],
+    srcs = [
+        "cd_test.go",
+        "dedup_test.go",
+    ],
     embed = [":cd"],
     deps = [
         "//go/docker",
         "//go/docker/mocks",
         "//go/exec",
         "//go/exec/testutils",
+        "//go/gerrit",
+        "//go/gerrit/mocks",
         "//go/gerrit/rubberstamper",
         "//go/git",
         "//go/git/git_common",
