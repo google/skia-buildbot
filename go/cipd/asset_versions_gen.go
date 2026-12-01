@@ -46,7 +46,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/luci/kitchen/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/luci/kitchen/${platform}",
-		Version: "git_revision:3f3b387a2197286c1a12f74ac328a2af4e62e886",
+		Version: "git_revision:22d24112ce0931fb6f7b3a39b08ad928bbef10ca",
 	},
 	"infra/tools/luci/lucicfg/${platform}": {
 		Path:    ".",
