@@ -272,6 +272,8 @@ func getShortBotName(bot string) string {
 		return "vic"
 	case "win-arm64-snapdragon-elite-perf-cbb":
 		return "elite"
+	case "win-dell-pro-16-perf-cbb":
+		return "dell16"
 	}
 	return bot
 }

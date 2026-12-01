@@ -68,3 +68,21 @@ func TestGetBotConfig_AliasedBuilder_CorrectReference(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "win-10-perf", cfg.Bot)
 }
+
+func TestGetBotConfig_WinDellPro16PerfCbb(t *testing.T) {
+	_, err := GetBotConfig("win-dell-pro-16-perf-cbb", true)
+	require.Error(t, err)
+
+	cfg, err := GetBotConfig("win-dell-pro-16-perf-cbb", false)
+	require.NoError(t, err)
+	assert.Equal(t, "release", cfg.Browser)
+	assert.Equal(t, "luci.chrome.try", cfg.Bucket)
+	assert.Equal(t, "Win x64 Builder Perf", cfg.Builder)
+	assert.Equal(t, "chromium", cfg.Repo)
+	assert.Equal(t, "https://chrome-swarming.appspot.com", cfg.SwarmingServer)
+	assert.Equal(t, []map[string]string{
+		{"key": "pool", "value": "chrome.tests.pinpoint-cbb"},
+		{"key": "synthetic_product_name", "value": "Dell Pro 16 PC16250 (Dell Inc.)"},
+		{"key": "os", "value": "Windows-11"},
+	}, cfg.Dimensions)
+}
