@@ -182,7 +182,7 @@
         {
           "name": "infra/tools/luci-auth/${platform}",
           "path": "cipd_bin_packages",
-          "version": "git_revision:e91c778d73cde10d6d995c3cb003616b9d57fc78"
+          "version": "git_revision:22d24112ce0931fb6f7b3a39b08ad928bbef10ca"
         },
         {
           "name": "skia/tools/command_wrapper/${platform}",
@@ -265,7 +265,7 @@
         {
           "name": "infra/tools/luci-auth/${platform}",
           "path": "cipd_bin_packages",
-          "version": "git_revision:e91c778d73cde10d6d995c3cb003616b9d57fc78"
+          "version": "git_revision:22d24112ce0931fb6f7b3a39b08ad928bbef10ca"
         },
         {
           "name": "skia/tools/command_wrapper/${platform}",
@@ -349,7 +349,7 @@
         {
           "name": "infra/tools/luci-auth/${platform}",
           "path": "cipd_bin_packages",
-          "version": "git_revision:e91c778d73cde10d6d995c3cb003616b9d57fc78"
+          "version": "git_revision:22d24112ce0931fb6f7b3a39b08ad928bbef10ca"
         },
         {
           "name": "skia/tools/command_wrapper/${platform}",
@@ -435,7 +435,7 @@
         {
           "name": "infra/tools/luci-auth/${platform}",
           "path": "cipd_bin_packages",
-          "version": "git_revision:e91c778d73cde10d6d995c3cb003616b9d57fc78"
+          "version": "git_revision:22d24112ce0931fb6f7b3a39b08ad928bbef10ca"
         },
         {
           "name": "skia/tools/command_wrapper/${platform}",
