@@ -106,12 +106,14 @@ func TestTrybotResults(t *testing.T) {
 	roll.TryResults = []*TryResult{tryResult}
 	require.False(t, roll.AllTrybotsFinished())
 	require.False(t, roll.AllTrybotsSucceeded())
+	require.False(t, roll.AtleastOneTrybotFailure())
 
 	// Trybot failed.
 	tryResult.Status = TRYBOT_STATUS_COMPLETED
 	tryResult.Result = TRYBOT_RESULT_FAILURE
 	require.True(t, roll.AllTrybotsFinished())
 	require.False(t, roll.AllTrybotsSucceeded())
+	require.True(t, roll.AtleastOneTrybotFailure())
 
 	retry := &buildbucketpb.Build{
 		Builder: &buildbucketpb.BuilderID{
@@ -137,17 +139,20 @@ func TestTrybotResults(t *testing.T) {
 	roll.TryResults = append(roll.TryResults, tryResult)
 	require.False(t, roll.AllTrybotsFinished())
 	require.False(t, roll.AllTrybotsSucceeded())
+	require.False(t, roll.AtleastOneTrybotFailure())
 
 	// The second try result, a retry of the first, succeeded.
 	tryResult.Status = TRYBOT_STATUS_COMPLETED
 	tryResult.Result = TRYBOT_RESULT_SUCCESS
 	require.True(t, roll.AllTrybotsFinished())
 	require.True(t, roll.AllTrybotsSucceeded())
+	require.False(t, roll.AtleastOneTrybotFailure())
 
 	// Verify that the ordering of try results does not matter.
 	roll.TryResults[0], roll.TryResults[1] = roll.TryResults[1], roll.TryResults[0]
 	require.True(t, roll.AllTrybotsFinished())
 	require.True(t, roll.AllTrybotsSucceeded())
+	require.False(t, roll.AtleastOneTrybotFailure())
 
 	// Verify that an "experimental" trybot doesn't count against us.
 	exp := &buildbucketpb.Build{
@@ -174,6 +179,15 @@ func TestTrybotResults(t *testing.T) {
 	roll.TryResults = append(roll.TryResults, tryResult)
 	require.True(t, roll.AllTrybotsFinished())
 	require.True(t, roll.AllTrybotsSucceeded())
+	require.False(t, roll.AtleastOneTrybotFailure())
+
+	// Verify that a failed "experimental" trybot does not count as a failure.
+	tryResult.Builder = "exp-builder"
+	tryResult.Status = TRYBOT_STATUS_COMPLETED
+	tryResult.Result = TRYBOT_RESULT_FAILURE
+	require.True(t, roll.AllTrybotsFinished())
+	require.True(t, roll.AllTrybotsSucceeded())
+	require.False(t, roll.AtleastOneTrybotFailure())
 }
 
 func TestTrybotResults_SkCQ(t *testing.T) {
@@ -236,11 +250,15 @@ func TestTryResultsFromGithubChecks(t *testing.T) {
 		{ID: id3, Name: context3, State: errorState},
 		// Success check.
 		{ID: id4, Name: context4, State: successState},
+		// Action required check.
+		{ID: 5, Name: "Check5", State: github.CHECK_STATE_ACTION_REQUIRED},
+		// Skipped check.
+		{ID: 6, Name: "Check6", State: github.CHECK_STATE_SKIPPED},
 	}
 
 	// Assert all try results.
 	tryResults := TryResultsFromGithubChecks(checks, []string{})
-	require.True(t, len(tryResults) == 4)
+	require.Len(t, tryResults, 6)
 
 	require.Equal(t, "Check1 #1", tryResults[0].Builder)
 	require.Equal(t, "cq", tryResults[0].Category)
@@ -262,9 +280,19 @@ func TestTryResultsFromGithubChecks(t *testing.T) {
 	require.Equal(t, TRYBOT_RESULT_SUCCESS, tryResults[3].Result)
 	require.Equal(t, TRYBOT_STATUS_COMPLETED, tryResults[3].Status)
 
+	require.Equal(t, "Check5 #5", tryResults[4].Builder)
+	require.Equal(t, "cq", tryResults[4].Category)
+	require.Equal(t, TRYBOT_RESULT_FAILURE, tryResults[4].Result)
+	require.Equal(t, TRYBOT_STATUS_COMPLETED, tryResults[4].Status)
+
+	require.Equal(t, "Check6 #6", tryResults[5].Builder)
+	require.Equal(t, "cq", tryResults[5].Category)
+	require.Equal(t, TRYBOT_RESULT_SUCCESS, tryResults[5].Result)
+	require.Equal(t, TRYBOT_STATUS_COMPLETED, tryResults[5].Status)
+
 	// Specify a check to wait for and assert.
 	tryResults = TryResultsFromGithubChecks(checks, []string{context3})
-	require.True(t, len(tryResults) == 4)
+	require.Len(t, tryResults, 6)
 
 	require.Equal(t, "Check3 #3", tryResults[2].Builder)
 	require.Equal(t, "cq", tryResults[2].Category)

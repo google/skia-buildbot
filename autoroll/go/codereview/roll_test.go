@@ -767,19 +767,58 @@ func TestUpdateFromGitHubPullRequest(t *testing.T) {
 	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_FAILURE
 	expect.TryResults[0].Result = autoroll.TRYBOT_RESULT_FAILURE
 	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_COMPLETED
+	expect.TryResults[0].Created = before16Mins
+	a.TryResults = expect.TryResults
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+
+	// Dry run fails fast when one check fails while dependent checks remain unfinished.
+	expect.TryResults = append(expect.TryResults, &autoroll.TryResult{
+		Builder:  "downstream",
+		Category: autoroll.TRYBOT_CATEGORY_CQ,
+		Status:   autoroll.TRYBOT_STATUS_STARTED,
+		Created:  before16Mins,
+	})
+	a.TryResults = expect.TryResults
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+
+	// Dry run stays in progress when one check succeeded and another is still running.
+	expect.TryResults[0].Result = autoroll.TRYBOT_RESULT_SUCCESS
+	expect.DryRunFinished = false
+	expect.DryRunSuccess = false
+	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_IN_PROGRESS
 	a.TryResults = expect.TryResults
 	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
 	assertdeep.Equal(t, expect, a)
 
 	// CL was abandoned while dry run was still running.
+	expect.TryResults = expect.TryResults[:1]
 	expect.TryResults[0].Result = ""
 	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_SCHEDULED
+	a.TryResults = expect.TryResults
 	pr.State = &github.CLOSED_STATE
 	expect.Closed = true
 	expect.DryRunFinished = true
 	expect.DryRunSuccess = false
+	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_FAILURE
 	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
 	assertdeep.Equal(t, expect, a)
+
+	// Closed, unmerged PR with all checks green or empty still reports failure (matching Gerrit).
+	expect.TryResults[0].Result = autoroll.TRYBOT_RESULT_SUCCESS
+	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_COMPLETED
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	savedTryResults := expect.TryResults
+	expect.TryResults = nil
+	a.TryResults = nil
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	expect.TryResults = savedTryResults
+	expect.TryResults[0].Result = ""
+	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_SCHEDULED
+	a.TryResults = expect.TryResults
 
 	// CL was landed while dry run was still running.
 	pr.Merged = boolPtr(true)
@@ -1222,7 +1261,8 @@ func TestGerritRollCloseAlreadyClosed(t *testing.T) {
 	}
 }
 
-func TestGithubRollCloseAlreadyClosed(t *testing.T) {
+func useFastGitHubBackOff(t *testing.T) {
+	t.Helper()
 	origBackOff := GithubBackOffConfig
 	GithubBackOffConfig = &backoff.ExponentialBackOff{
 		InitialInterval:     time.Millisecond,
@@ -1235,6 +1275,40 @@ func TestGithubRollCloseAlreadyClosed(t *testing.T) {
 	t.Cleanup(func() {
 		GithubBackOffConfig = origBackOff
 	})
+}
+
+func newTestGitHubPR(prNum int, headSHA, title, state string, merged bool, createdAt time.Time) *github_api.PullRequest {
+	commitsCount := 1
+	login := "roller-bot"
+	updatedAt := time.Now().UTC().Round(time.Second)
+	return &github_api.PullRequest{
+		Number:    &prNum,
+		State:     &state,
+		Merged:    &merged,
+		Commits:   &commitsCount,
+		Title:     &title,
+		CreatedAt: &createdAt,
+		UpdatedAt: &updatedAt,
+		Head:      &github_api.PullRequestBranch{SHA: &headSHA},
+		User:      &github_api.User{Login: &login},
+	}
+}
+
+func mockGitHubPRFetch(t *testing.T, urlMock *mockhttpclient.URLMock, pr *github_api.PullRequest, checkRuns []*github_api.CheckRun, statuses []github_api.RepoStatus) {
+	t.Helper()
+	login := pr.GetUser().GetLogin()
+	prNum := pr.GetNumber()
+	headSHA := pr.Head.GetSHA()
+	urlMock.MockOnce(fmt.Sprintf("https://api.github.com/repos/owner/repo/pulls/%d", prNum), mockhttpclient.MockGetDialogue([]byte(testutils.MarshalJSON(t, pr))))
+	urlMock.MockOnce(fmt.Sprintf("https://api.github.com/repos/owner/repo/commits/%s/check-runs", headSHA), mockhttpclient.MockGetDialogue([]byte(testutils.MarshalJSON(t, &github_api.ListCheckRunsResults{CheckRuns: checkRuns}))))
+	urlMock.MockOnce(fmt.Sprintf("https://api.github.com/repos/owner/repo/commits/%s/status", headSHA), mockhttpclient.MockGetDialogue([]byte(testutils.MarshalJSON(t, &github_api.CombinedStatus{Statuses: statuses}))))
+	urlMock.MockOnce(fmt.Sprintf("https://api.github.com/repos/owner/repo/pulls/%d/commits?per_page=50", prNum), mockhttpclient.MockGetDialogue([]byte(testutils.MarshalJSON(t, []*github_api.RepositoryCommit{
+		{Author: &github_api.User{Login: &login}},
+	}))))
+}
+
+func TestGithubRollCloseAlreadyClosed(t *testing.T) {
+	useFastGitHubBackOff(t)
 
 	ctx := context.Background()
 	from := "abcde12345abcde12345abcde12345abcde12345"
@@ -1275,54 +1349,23 @@ func TestGithubRollCloseAlreadyClosed(t *testing.T) {
 			recent, err := recent_rolls.NewRecentRolls(ctx, db, "test-roller")
 			require.NoError(t, err)
 
-			prNum := 123
-			commitsCount := 1
-			headSHA := "deadbeef"
-			title := "Roll deps"
-			login := "roller-bot"
 			createdAt := time.Now().UTC().Add(-time.Hour).Round(time.Second)
-			updatedAt := time.Now().UTC().Round(time.Second)
-			state := github.CLOSED_STATE
-			merged := tc.merged
-			pr := &github_api.PullRequest{
-				Number:    &prNum,
-				State:     &state,
-				Merged:    &merged,
-				Commits:   &commitsCount,
-				Title:     &title,
-				CreatedAt: &createdAt,
-				UpdatedAt: &updatedAt,
-				Head:      &github_api.PullRequestBranch{SHA: &headSHA},
-				User:      &github_api.User{Login: &login},
-			}
-			prJSON := []byte(testutils.MarshalJSON(t, pr))
-			checksJSON := []byte(testutils.MarshalJSON(t, &github_api.ListCheckRunsResults{}))
-			statusJSON := []byte(testutils.MarshalJSON(t, &github_api.CombinedStatus{}))
-			commitsJSON := []byte(testutils.MarshalJSON(t, []*github_api.RepositoryCommit{
-				{Author: &github_api.User{Login: &login}},
-			}))
-
-			mockPRFetch := func() {
-				urlMock.MockOnce("https://api.github.com/repos/owner/repo/pulls/123", mockhttpclient.MockGetDialogue(prJSON))
-				urlMock.MockOnce("https://api.github.com/repos/owner/repo/commits/deadbeef/check-runs", mockhttpclient.MockGetDialogue(checksJSON))
-				urlMock.MockOnce("https://api.github.com/repos/owner/repo/commits/deadbeef/status", mockhttpclient.MockGetDialogue(statusJSON))
-				urlMock.MockOnce("https://api.github.com/repos/owner/repo/pulls/123/commits?per_page=50", mockhttpclient.MockGetDialogue(commitsJSON))
-			}
+			pr := newTestGitHubPR(123, "deadbeef", "Roll deps", github.CLOSED_STATE, tc.merged, createdAt)
 
 			issue := &autoroll.AutoRollIssue{
-				Issue:       int64(prNum),
+				Issue:       int64(pr.GetNumber()),
 				IsDryRun:    true,
 				RollingFrom: from,
 				RollingTo:   to,
 			}
-			mockPRFetch()
+			mockGitHubPRFetch(t, urlMock, pr, nil, nil)
 			gr, err := newGithubRoll(ctx, issue, ghClient, recent, "https://github.com/owner/repo/pull/", ghCfg, fromRev, toRev, nil)
 			require.NoError(t, err)
 			require.True(t, gr.IsClosed())
 
 			// Neither AddComment nor ClosePullRequest is mocked; calling either
 			// on an already-closed PR would fail the test.
-			mockPRFetch()
+			mockGitHubPRFetch(t, urlMock, pr, nil, nil)
 			db.On("Put", testutils.AnyContext, "test-roller", issue).Return(nil).Once()
 			db.On("GetRolls", testutils.AnyContext, "test-roller", "").Return([]*autoroll.AutoRollIssue{issue}, "", nil).Once()
 
@@ -1333,4 +1376,147 @@ func TestGithubRollCloseAlreadyClosed(t *testing.T) {
 			require.True(t, urlMock.Empty())
 		})
 	}
+}
+
+func TestUpdateIssueFromGitHubDryRunChecks(t *testing.T) {
+	useFastGitHubBackOff(t)
+
+	int64Ptr := func(v int64) *int64 { return &v }
+	strPtr := func(v string) *string { return &v }
+	ctx := context.Background()
+
+	createdAt := time.Now().UTC().Add(-time.Hour).Round(time.Second)
+	autosubmitLabel := github.AUTOSUBMIT_LABEL
+	startedAt := github_api.Timestamp{Time: createdAt}
+
+	runCase := func(t *testing.T, isDryRun bool, prState string, checkRuns []*github_api.CheckRun, statuses []github_api.RepoStatus, checksWaitFor []string) *autoroll.AutoRollIssue {
+		t.Helper()
+		urlMock := mockhttpclient.NewURLMock()
+		ghClient, err := github.NewGitHub(ctx, "owner", "repo", urlMock.Client())
+		require.NoError(t, err)
+
+		pr := newTestGitHubPR(123, "deadbeef", "Canary roll Skia", prState, false, createdAt)
+		if !isDryRun {
+			pr.Labels = []*github_api.Label{{Name: &autosubmitLabel}}
+		}
+		mockGitHubPRFetch(t, urlMock, pr, checkRuns, statuses)
+
+		issue := &autoroll.AutoRollIssue{
+			Issue:    int64(pr.GetNumber()),
+			IsDryRun: isDryRun,
+		}
+		_, err = updateIssueFromGitHub(ctx, issue, ghClient, checksWaitFor)
+		require.NoError(t, err)
+		require.True(t, urlMock.Empty())
+		return issue
+	}
+
+	t.Run("fails fast on action_required with unfinished downstream checks", func(t *testing.T) {
+		issue := runCase(t, true, github.OPEN_STATE,
+			[]*github_api.CheckRun{
+				{ID: int64Ptr(1), Name: strPtr("Presubmit"), Conclusion: strPtr(github.CHECK_STATE_ACTION_REQUIRED), StartedAt: &startedAt},
+				{ID: int64Ptr(2), Name: strPtr("Dashboard Checks"), StartedAt: &startedAt},
+				{ID: int64Ptr(3), Name: strPtr("Merge Queue Guard"), StartedAt: &startedAt},
+				{ID: int64Ptr(4), Name: strPtr("Google testing"), Conclusion: strPtr(github.CHECK_STATE_SKIPPED), StartedAt: &startedAt},
+			},
+			[]github_api.RepoStatus{
+				{ID: int64Ptr(5), Context: strPtr("flutter-gold"), State: strPtr(github.CHECK_STATE_PENDING), CreatedAt: &createdAt},
+				{ID: int64Ptr(6), Context: strPtr("tree-status"), State: strPtr(github.CHECK_STATE_SUCCESS), CreatedAt: &createdAt},
+			},
+			[]string{"tree-status"},
+		)
+		require.True(t, issue.DryRunFinished)
+		require.False(t, issue.DryRunSuccess)
+		require.Equal(t, autoroll.ROLL_RESULT_DRY_RUN_FAILURE, issue.Result)
+	})
+
+	t.Run("ignores failing checksWaitFor while other dry-run checks are running", func(t *testing.T) {
+		issue := runCase(t, true, github.OPEN_STATE,
+			[]*github_api.CheckRun{
+				{ID: int64Ptr(1), Name: strPtr("Presubmit"), StartedAt: &startedAt},
+			},
+			[]github_api.RepoStatus{
+				{ID: int64Ptr(2), Context: strPtr("tree-status"), State: strPtr(github.CHECK_STATE_FAILURE), CreatedAt: &createdAt},
+			},
+			[]string{"tree-status"},
+		)
+		require.False(t, issue.DryRunFinished)
+		require.False(t, issue.DryRunSuccess)
+		require.Equal(t, autoroll.ROLL_RESULT_DRY_RUN_IN_PROGRESS, issue.Result)
+		require.Len(t, issue.TryResults, 1)
+		require.Equal(t, "Presubmit #1", issue.TryResults[0].Builder)
+	})
+
+	t.Run("succeeds dry run when all other checks pass even if checksWaitFor fails", func(t *testing.T) {
+		issue := runCase(t, true, github.OPEN_STATE,
+			[]*github_api.CheckRun{
+				{ID: int64Ptr(1), Name: strPtr("Presubmit"), Conclusion: strPtr(github.CHECK_STATE_SUCCESS), StartedAt: &startedAt},
+				{ID: int64Ptr(2), Name: strPtr("Dashboard Checks"), Conclusion: strPtr(github.CHECK_STATE_SUCCESS), StartedAt: &startedAt},
+				{ID: int64Ptr(3), Name: strPtr("Merge Queue Guard"), Conclusion: strPtr(github.CHECK_STATE_SUCCESS), StartedAt: &startedAt},
+			},
+			[]github_api.RepoStatus{
+				{ID: int64Ptr(4), Context: strPtr("flutter-gold"), State: strPtr(github.CHECK_STATE_SUCCESS), CreatedAt: &createdAt},
+				{ID: int64Ptr(5), Context: strPtr("tree-status"), State: strPtr(github.CHECK_STATE_FAILURE), CreatedAt: &createdAt},
+			},
+			[]string{"tree-status"},
+		)
+		require.True(t, issue.DryRunFinished)
+		require.True(t, issue.DryRunSuccess)
+		require.Equal(t, autoroll.ROLL_RESULT_DRY_RUN_SUCCESS, issue.Result)
+	})
+
+	t.Run("does not finish dry run when only checksWaitFor checks exist", func(t *testing.T) {
+		issue := runCase(t, true, github.OPEN_STATE,
+			nil,
+			[]github_api.RepoStatus{
+				{ID: int64Ptr(1), Context: strPtr("tree-status"), State: strPtr(github.CHECK_STATE_SUCCESS), CreatedAt: &createdAt},
+			},
+			[]string{"tree-status"},
+		)
+		require.Empty(t, issue.TryResults)
+		require.False(t, issue.DryRunFinished)
+		require.False(t, issue.DryRunSuccess)
+		require.Equal(t, autoroll.ROLL_RESULT_DRY_RUN_IN_PROGRESS, issue.Result)
+	})
+
+	t.Run("closed unmerged PR with only checksWaitFor check fails", func(t *testing.T) {
+		issue := runCase(t, true, github.CLOSED_STATE,
+			nil,
+			[]github_api.RepoStatus{
+				{ID: int64Ptr(1), Context: strPtr("tree-status"), State: strPtr(github.CHECK_STATE_FAILURE), CreatedAt: &createdAt},
+			},
+			[]string{"tree-status"},
+		)
+		require.Empty(t, issue.TryResults)
+		require.True(t, issue.DryRunFinished)
+		require.False(t, issue.DryRunSuccess)
+		require.Equal(t, autoroll.ROLL_RESULT_DRY_RUN_FAILURE, issue.Result)
+	})
+
+	t.Run("closed unmerged PR with all checks passing fails", func(t *testing.T) {
+		issue := runCase(t, true, github.CLOSED_STATE,
+			[]*github_api.CheckRun{
+				{ID: int64Ptr(1), Name: strPtr("Presubmit"), Conclusion: strPtr(github.CHECK_STATE_SUCCESS), StartedAt: &startedAt},
+			},
+			nil,
+			[]string{"tree-status"},
+		)
+		require.True(t, issue.DryRunFinished)
+		require.False(t, issue.DryRunSuccess)
+		require.Equal(t, autoroll.ROLL_RESULT_DRY_RUN_FAILURE, issue.Result)
+	})
+
+	t.Run("normal roll preserves checksWaitFor as started when failing", func(t *testing.T) {
+		issue := runCase(t, false, github.OPEN_STATE,
+			nil,
+			[]github_api.RepoStatus{
+				{ID: int64Ptr(1), Context: strPtr("tree-status"), State: strPtr(github.CHECK_STATE_FAILURE), CreatedAt: &createdAt},
+			},
+			[]string{"tree-status"},
+		)
+		require.Len(t, issue.TryResults, 1)
+		require.Equal(t, "tree-status #1", issue.TryResults[0].Builder)
+		require.Equal(t, autoroll.TRYBOT_STATUS_STARTED, issue.TryResults[0].Status)
+		require.Empty(t, issue.TryResults[0].Result)
+	})
 }

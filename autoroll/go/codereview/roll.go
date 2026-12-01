@@ -557,9 +557,17 @@ func updateIssueFromGitHub(ctx context.Context, a *autoroll.AutoRollIssue, g *gi
 	if err := backoff.Retry(getChecksFunc, GithubBackOffConfig); err != nil {
 		return nil, skerr.Wrapf(err, "Failed to get checks for %d", a.Issue)
 	}
-	if a.IsDryRun {
-		// Do not wait for any checks if it is a dry run.
-		checksWaitFor = []string{}
+	if a.IsDryRun && len(checksWaitFor) > 0 {
+		// Ignore checksWaitFor checks (eg. tree-status) during dry runs because the PR
+		// will not be submitted.
+		filteredChecks := make([]*github.Check, 0, len(checks))
+		for _, check := range checks {
+			if !slices.Contains(checksWaitFor, check.Name) {
+				filteredChecks = append(filteredChecks, check)
+			}
+		}
+		checks = filteredChecks
+		checksWaitFor = nil
 	}
 	// Convert checks to try results.
 	a.TryResults = autoroll.TryResultsFromGithubChecks(checks, checksWaitFor)
@@ -609,8 +617,11 @@ func updateIssueFromGitHubPullRequest(i *autoroll.AutoRollIssue, pullRequest *gi
 		// this by only looking at a PR if it is > GITHUB_PR_DURATION_FOR_CHECKS old (Flutter's merge
 		// bot waits for 1 hour).
 		if time.Since(pullRequest.GetCreatedAt()) > GitHubPRDurationForChecks {
-			i.DryRunFinished = pullRequest.GetState() == github.CLOSED_STATE || pullRequest.GetMerged() || (len(i.TryResults) > 0 && i.AllTrybotsFinished())
-			i.DryRunSuccess = pullRequest.GetMerged() || (i.DryRunFinished && i.AllTrybotsSucceeded())
+			// Failing fast via AtleastOneTrybotFailure relies on GitHub.GetChecks returning only
+			// the latest run per check name (ListCheckRunsForRef default filter=latest) and latest
+			// status per context, since GitHub TryResults include the check ID in Builder.
+			i.DryRunFinished = pullRequest.GetState() == github.CLOSED_STATE || pullRequest.GetMerged() || (len(i.TryResults) > 0 && (i.AllTrybotsFinished() || i.AtleastOneTrybotFailure()))
+			i.DryRunSuccess = pullRequest.GetMerged() || (pullRequest.GetState() != github.CLOSED_STATE && i.DryRunFinished && len(i.TryResults) > 0 && i.AllTrybotsSucceeded())
 		} else {
 			i.DryRunFinished = false
 			i.DryRunSuccess = false

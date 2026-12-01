@@ -224,6 +224,7 @@ func (a *AutoRollIssue) AtleastOneTrybotFailure() bool {
 			bots[t.Builder] = t
 		}
 	}
+	sklog.Infof("AtleastOneTrybotFailure? %d results.", len(bots))
 	for _, t := range bots {
 		sklog.Infof("  %s: %s (%s)", t.Builder, t.Result, t.Category)
 		if t.Category != TRYBOT_CATEGORY_CQ {
