@@ -673,3 +673,9 @@ func TestBackOffTransport_RetryStatusCodes(t *testing.T) {
 		mu.Unlock()
 	})
 }
+
+func TestClientConfig_WithRequestTimeout(t *testing.T) {
+	cfg := DefaultClientConfig().WithRequestTimeout(15 * time.Second)
+	require.Equal(t, 15*time.Second, cfg.RequestTimeout)
+	require.Equal(t, 15*time.Second, cfg.Client().Timeout)
+}

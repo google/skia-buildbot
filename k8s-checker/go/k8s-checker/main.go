@@ -13,17 +13,23 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+	"golang.org/x/sync/errgroup"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"go.skia.org/infra/go/auth"
 	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/git"
 	"go.skia.org/infra/go/gitiles"
+	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/k8s"
 	"go.skia.org/infra/go/kube/clusterconfig"
 	"go.skia.org/infra/go/metrics2"
@@ -38,6 +44,13 @@ const (
 	appLabel         = "app"
 	dirtyImageSuffix = "-dirty"
 	namespaceDefault = "default"
+
+	gitilesDialTimeout    = 15 * time.Second
+	gitilesRequestTimeout = 30 * time.Second
+	// Bounds concurrent ReadFileAtRef calls when a commit changes. gitiles.Repo
+	// rate-limits steady-state throughput, while concurrency overlaps network
+	// latency across fetches.
+	maxConcurrentGitilesFetches = 16
 
 	// Metric names.
 	appRunningMetric                = "app_running_metric"
@@ -103,15 +116,21 @@ func main() {
 		sklog.Fatalf("Failed to create k8s client: %s", err)
 	}
 
+	ts, err := google.DefaultTokenSource(ctx, auth.ScopeGerrit)
+	if err != nil {
+		sklog.Fatalf("Failed to create token source: %s", err)
+	}
+	repo, err := gitiles.NewRepoWithClient(clusterConfig.Repo, newGitilesHTTPClient(ts))
+	if err != nil {
+		sklog.Fatalf("Failed to create gitiles repo: %s", err)
+	}
+
 	liveness := metrics2.NewLiveness(livenessMetric)
 	oldMetrics := map[metrics2.Int64Metric]struct{}{}
+	cachedCommitHash := ""
+	var cachedConfigs map[string]*k8s_config.K8sConfigFile
 	go util.RepeatCtx(ctx, *dirtyConfigChecksPeriod, func(ctx context.Context) {
-		repo, err := gitiles.NewRepo(ctx, clusterConfig.Repo)
-		if err != nil {
-			sklog.Errorf("Error when creating gitiles repo: %s", err)
-			return
-		}
-		newMetrics, err := performChecks(ctx, *cluster, clusterConfig.Repo, k8sClient, *ignoreNamespaces, repo, oldMetrics, allowedAppsByNamespace)
+		newMetrics, newCommitHash, newConfigs, err := performChecks(ctx, *cluster, clusterConfig.Repo, k8sClient, *ignoreNamespaces, repo, oldMetrics, allowedAppsByNamespace, cachedCommitHash, cachedConfigs)
 		if err != nil {
 			sklog.Errorf("Error when checking for dirty configs: %s", err)
 			for m := range newMetrics {
@@ -120,10 +139,87 @@ func main() {
 		} else {
 			liveness.Reset()
 			oldMetrics = newMetrics
+			cachedCommitHash = newCommitHash
+			cachedConfigs = newConfigs
 		}
 	})
 
 	select {}
+}
+
+func newGitilesHTTPClient(ts oauth2.TokenSource) *http.Client {
+	return httputils.DefaultClientConfig().
+		WithTokenSource(ts).
+		WithDialTimeout(gitilesDialTimeout).
+		WithRequestTimeout(gitilesRequestTimeout).
+		Client()
+}
+
+// getConfigs returns the parsed k8s config files for the cluster at HEAD of
+// main, reusing cachedConfigs when the commit hash matches cachedCommitHash.
+func getConfigs(ctx context.Context, g gitiles.GitilesRepo, repo, cluster, cachedCommitHash string, cachedConfigs map[string]*k8s_config.K8sConfigFile) (string, map[string]*k8s_config.K8sConfigFile, error) {
+	commitHash, err := g.ResolveRef(ctx, git.MainBranch)
+	if err != nil {
+		return cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "resolving %s in %s", git.MainBranch, repo)
+	}
+	if cachedCommitHash == commitHash {
+		sklog.Infof("Using cached YAML configs for %s in cluster %s at commit %s", repo, cluster, commitHash)
+		return cachedCommitHash, cachedConfigs, nil
+	}
+
+	fileInfos, err := g.ListDirAtRef(ctx, cluster, commitHash)
+	if err != nil {
+		return cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "listing files from %s", repo)
+	}
+
+	yamlFiles := make([]string, 0, len(fileInfos))
+	for _, fi := range fileInfos {
+		if fi.IsDir() {
+			continue
+		}
+		f := fi.Name()
+		if filepath.Ext(f) != ".yaml" && filepath.Ext(f) != ".yml" {
+			continue
+		}
+		yamlFiles = append(yamlFiles, f)
+	}
+
+	sklog.Infof("Fetching %d YAML configs from %s in cluster %s at commit %s", len(yamlFiles), repo, cluster, commitHash)
+	parsed := make([]*k8s_config.K8sConfigFile, len(yamlFiles))
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(maxConcurrentGitilesFetches)
+	for i, f := range yamlFiles {
+		eg.Go(func() error {
+			if err := egCtx.Err(); err != nil {
+				return err
+			}
+			yamlContents, err := g.ReadFileAtRef(egCtx, filepath.Join(cluster, f), commitHash)
+			if err != nil {
+				return skerr.Wrapf(err, "reading file %s from %s in cluster %s", f, repo, cluster)
+			}
+
+			// There can be multiple YAML documents within a single YAML file.
+			k8sConfigs, _, err := k8s_config.ParseK8sConfigFile(yamlContents)
+			if err != nil {
+				// Skip unparseable files; the parse error is logged once per commit.
+				sklog.Errorf("Error when parsing %s: %s", filepath.Join(cluster, f), err)
+				return nil
+			}
+			parsed[i] = k8sConfigs
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return cachedCommitHash, cachedConfigs, skerr.Wrap(err)
+	}
+
+	configs := make(map[string]*k8s_config.K8sConfigFile, len(yamlFiles))
+	for i, f := range yamlFiles {
+		if parsed[i] != nil {
+			configs[f] = parsed[i]
+		}
+	}
+	return commitHash, configs, nil
 }
 
 func parseNamespaceAllowFilterFlag(namespaceAllowFilter []string) (allowedAppsInNamespace, error) {
@@ -343,43 +439,43 @@ func getLiveAppContainersToImages(ctx context.Context, namespace string, k8sClie
 // It takes in a map of oldMetrics, any metrics from that map that are not encountered during this
 // invocation of the function are deleted. This is done to handle the case when metric tags
 // change. Eg: liveImage in dirtyConfigMetricTags.
-// It returns a map of newMetrics, which are all the metrics that were used during this
-// invocation of the function.
-func performChecks(ctx context.Context, cluster, repo string, k8sClient k8s.Client, ignoreNamespaces []string, g *gitiles.Repo, oldMetrics map[metrics2.Int64Metric]struct{}, allowedAppsByNamespace allowedAppsInNamespace) (map[metrics2.Int64Metric]struct{}, error) {
+// It also takes the previously cached commit hash and parsed config files, and returns newMetrics
+// along with the commit hash and parsed config files used for this invocation.
+func performChecks(ctx context.Context, cluster, repo string, k8sClient k8s.Client, ignoreNamespaces []string, g gitiles.GitilesRepo, oldMetrics map[metrics2.Int64Metric]struct{}, allowedAppsByNamespace allowedAppsInNamespace, cachedCommitHash string, cachedConfigs map[string]*k8s_config.K8sConfigFile) (map[metrics2.Int64Metric]struct{}, string, map[string]*k8s_config.K8sConfigFile, error) {
 	sklog.Info("---------- New round of checking k8s ----------")
 	newMetrics := map[metrics2.Int64Metric]struct{}{}
 
 	namespaces, err := getNamespaces(ctx, k8sClient, ignoreNamespaces)
 	if err != nil {
-		return newMetrics, skerr.Wrapf(err, "retrieving namespaces")
+		return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "retrieving namespaces")
 	}
 
 	liveAppContainerToImagesByNamespace := make(map[string]map[string]map[string]string, len(namespaces))
 	for _, namespace := range namespaces {
 		// Check the namespace itself.
 		if err := getNamespaceMetrics(ctx, namespace, newMetrics); err != nil {
-			return newMetrics, skerr.Wrapf(err, "obtaining namespace metrics")
+			return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "obtaining namespace metrics")
 		}
 
 		// Check for evicted pods.
 		if err := getEvictedPods(ctx, cluster, namespace.Name, k8sClient, newMetrics); err != nil {
-			return newMetrics, skerr.Wrapf(err, "checking for evicted pods from kubectl")
+			return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "checking for evicted pods from kubectl")
 		}
 
 		// Check for crashing pods.
 		if err := getPodMetrics(ctx, cluster, namespace.Name, k8sClient, newMetrics); err != nil {
-			return newMetrics, skerr.Wrapf(err, "checking for crashing pods from kubectl")
+			return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "checking for crashing pods from kubectl")
 		}
 
 		// Check for events within the namespace.
 		if err := getEventMetrics(ctx, namespace, k8sClient, newMetrics); err != nil {
-			return newMetrics, skerr.Wrapf(err, "checking namespace events")
+			return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "checking namespace events")
 		}
 
 		// Get mapping from live apps to their containers and images.
 		liveAppContainerToImages, err := getLiveAppContainersToImages(ctx, namespace.Name, k8sClient)
 		if err != nil {
-			return newMetrics, skerr.Wrapf(err, "getting live pods from kubectl for cluster %s", cluster)
+			return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrapf(err, "getting live pods from kubectl for cluster %s", cluster)
 		}
 		liveAppContainerToImagesByNamespace[namespace.Name] = liveAppContainerToImages
 	}
@@ -389,38 +485,13 @@ func performChecks(ctx context.Context, cluster, repo string, k8sClient k8s.Clie
 		sklog.Infof("Running apps to containers by namespace: %s", string(b))
 	}
 
-	// Read files from the repo using gitiles.
-	commitHash, err := g.ResolveRef(ctx, git.MainBranch)
+	commitHash, configs, err := getConfigs(ctx, g, repo, cluster, cachedCommitHash, cachedConfigs)
 	if err != nil {
-		return newMetrics, skerr.Wrapf(err, "resolving %s in %s", git.MainBranch, repo)
-	}
-	fileInfos, err := g.ListDirAtRef(ctx, cluster, commitHash)
-	if err != nil {
-		return newMetrics, skerr.Wrapf(err, "listing files from %s", repo)
+		return newMetrics, cachedCommitHash, cachedConfigs, skerr.Wrap(err)
 	}
 
 	checkedInAppsToContainers := map[string]util.StringSet{}
-	for _, fi := range fileInfos {
-		if fi.IsDir() {
-			// Only interested in files.
-			continue
-		}
-		f := fi.Name()
-		if filepath.Ext(f) != ".yaml" && filepath.Ext(f) != ".yml" {
-			// Only interested in YAML configs.
-			continue
-		}
-		yamlContents, err := g.ReadFileAtRef(ctx, filepath.Join(cluster, f), commitHash)
-		if err != nil {
-			return newMetrics, skerr.Wrapf(err, "reading file %s from %s in cluster %s", f, repo, cluster)
-		}
-
-		// There can be multiple YAML documents within a single YAML file.
-		k8sConfigs, _, err := k8s_config.ParseK8sConfigFile(yamlContents)
-		if err != nil {
-			sklog.Errorf("Error when parsing %s: %s", filepath.Join(cluster, f), err)
-			continue
-		}
+	for f, k8sConfigs := range configs {
 		for _, config := range k8sConfigs.CronJob {
 			namespace := fixupNamespace(config.Namespace)
 			for _, c := range config.Spec.JobTemplate.Spec.Template.Spec.Containers {
@@ -442,7 +513,9 @@ func performChecks(ctx context.Context, cluster, repo string, k8sClient k8s.Clie
 				volumeNameToSize[vol.Name] = vol.Spec.Resources.Requests.Storage().Value()
 			}
 
-			checkedInAppsToContainers[app] = util.StringSet{}
+			if _, ok := checkedInAppsToContainers[app]; !ok {
+				checkedInAppsToContainers[app] = util.StringSet{}
+			}
 
 			// Loop through the containers for this app.
 			for _, c := range containers[idx] {
@@ -605,7 +678,7 @@ func performChecks(ctx context.Context, cluster, repo string, k8sClient k8s.Clie
 		}
 	}
 
-	return newMetrics, nil
+	return newMetrics, commitHash, configs, nil
 }
 
 // extractAppConfigs extracts the app labels, namespaces, containers, and volume

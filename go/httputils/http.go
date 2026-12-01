@@ -121,6 +121,12 @@ func (c ClientConfig) WithDialTimeout(dialTimeout time.Duration) ClientConfig {
 	return c
 }
 
+// WithRequestTimeout returns a new ClientConfig with the RequestTimeout set as specified.
+func (c ClientConfig) WithRequestTimeout(requestTimeout time.Duration) ClientConfig {
+	c.RequestTimeout = requestTimeout
+	return c
+}
+
 // With2xxOnly returns a new ClientConfig where non-2xx responses cause an error.
 func (c ClientConfig) With2xxOnly() ClientConfig {
 	if c.Response2xxAnd3xx {
