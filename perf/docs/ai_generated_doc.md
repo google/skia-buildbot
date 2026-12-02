@@ -3942,7 +3942,7 @@ The following diagram illustrates how the `IssueTrackerTransport` processes a no
 
 ## Implementation Details
 
-- **Metric Integration**: The `IssueTrackerTransport` maintains two counters: `perf_issue_tracker_sent_new_culprit` and `perf_issue_tracker_sent_new_culprit_fail`. These are essential for monitoring the health of the alerting pipeline.
+- **Metric Integration**: The `IssueTrackerTransport` maintains two counters: `perf_issue_tracker_sent_new_culprit_total` and `perf_issue_tracker_sent_new_culprit_fail_total`. These are essential for monitoring the health of the alerting pipeline.
 - **Error Handling**: If an issue creation fails, the transport attempts to serialize the issue data into the error message. This provides high-fidelity debugging information in the logs, allowing developers to see exactly what payload the Issue Tracker rejected.
 - **Markdown Support**: Notifications are sent with `FormattingMode: "MARKDOWN"`, allowing the culprit detector to send rich text, links, and tables to the issue tracker for better readability.
 
@@ -9797,7 +9797,7 @@ The following diagram illustrates how a regression update (e.g., updating a "hig
 ### Implementation Details
 
 - **Dialect Independence:** While the tests often run against Spanner, the use of `pool.Pool` and standard SQL syntax allows the store to be portable across different SQL backends supported by the infra.
-- **Metrics:** The store automatically tracks `perf_regression_store_found` counters (partitioned by "high" or "low" direction), providing visibility into the frequency of regression detection and storage activity.
+- **Metrics:** The store automatically tracks `perf_regression_store_found_total` counters (partitioned by "high" or "low" direction), providing visibility into the frequency of regression detection and storage activity.
 - **Legacy Constraints:** Some methods (like `GetRegressionsBySubName` or `GetByIDs`) are explicitly left unimplemented in this module. These features are offloaded to the newer `regression2` store, reinforcing this module's role as a stable, primary storage for established regression workflows while supporting the transition to more advanced querying capabilities.
 
 # Module: /go/regression/sqlregressionstore/schema

@@ -101,7 +101,7 @@ func NewStepFitDfTraceSlicer(df *dataframe.DataFrame, windowSize int) *stepFitDf
 	keys := make([]string, 0, len(df.TraceSet))
 	filteredTraces := map[string][]float32{}
 	filteredHeaders := map[string][]*dataframe.ColumnHeader{}
-	filteredMetric := metrics2.GetCounter("perf_stepfitdftraceslicer_filtered_points")
+	filteredMetric := metrics2.GetCounter("perf_stepfitdftraceslicer_filtered_points_total")
 
 	// For each trace filter out missing values.
 	for k, trace := range df.TraceSet {

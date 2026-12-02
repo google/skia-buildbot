@@ -29,10 +29,10 @@ type IssueTrackerTransport struct {
 func NewIssueTrackerTransport(client perf_issuetracker.IssueTracker) *IssueTrackerTransport {
 	return &IssueTrackerTransport{
 		client:                    client,
-		sendNewRegression:         metrics2.GetCounter("perf_issue_tracker_sent_new_regression"),
-		sendNewRegressionFail:     metrics2.GetCounter("perf_issue_tracker_sent_new_regression_fail"),
-		sendRegressionMissing:     metrics2.GetCounter("perf_issue_tracker_sent_regression_missing"),
-		sendRegressionMissingFail: metrics2.GetCounter("perf_issue_tracker_sent_regression_missing_fail"),
+		sendNewRegression:         metrics2.GetCounter("perf_issue_tracker_sent_new_regression_total"),
+		sendNewRegressionFail:     metrics2.GetCounter("perf_issue_tracker_sent_new_regression_fail_total"),
+		sendRegressionMissing:     metrics2.GetCounter("perf_issue_tracker_sent_regression_missing_total"),
+		sendRegressionMissingFail: metrics2.GetCounter("perf_issue_tracker_sent_regression_missing_fail_total"),
 	}
 }
 

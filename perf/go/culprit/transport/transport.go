@@ -38,8 +38,8 @@ type IssueTrackerTransport struct {
 func NewIssueTrackerTransport(client perf_issuetracker.IssueTracker) *IssueTrackerTransport {
 	return &IssueTrackerTransport{
 		client:                     client,
-		SendNewNotificationSuccess: metrics2.GetCounter("perf_issue_tracker_sent_new_culprit"),
-		SendNewNotificationFail:    metrics2.GetCounter("perf_issue_tracker_sent_new_culprit_fail"),
+		SendNewNotificationSuccess: metrics2.GetCounter("perf_issue_tracker_sent_new_culprit_total"),
+		SendNewNotificationFail:    metrics2.GetCounter("perf_issue_tracker_sent_new_culprit_fail_total"),
 	}
 }
 

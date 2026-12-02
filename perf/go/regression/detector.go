@@ -58,7 +58,7 @@ const (
 
 var (
 	timeoutCounter = func(alertName string) metrics2.Counter {
-		return metrics2.GetCounter("perf_regression_detection_timeout", map[string]string{"alert": alertName})
+		return metrics2.GetCounter("perf_regression_detection_timeout_total", map[string]string{"alert": alertName})
 	}
 )
 
@@ -152,7 +152,7 @@ func ProcessRegressions(ctx context.Context,
 	allRequests := allRequestsFromBaseRequest(req, ps, expandBaseRequest)
 	span.AddAttributes(trace.Int64Attribute("num_requests", int64(len(allRequests))))
 
-	metrics2.GetCounter("perf_regression_detection_requests").Inc(1)
+	metrics2.GetCounter("perf_regression_detection_requests_total").Inc(1)
 
 	timeoutContext, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -471,7 +471,7 @@ func (p *regressionDetectionProcess) run(ctx context.Context) error {
 				return p.reportError(err, "Failed to detect regressions on DataFrame due to context error.")
 			}
 			sklog.Errorf("Failed to detect regressions on DataFrame: %s", err)
-			metrics2.GetCounter("perf_regression_detection_errors", map[string]string{"alert": p.request.Alert.DisplayName}).Inc(1)
+			metrics2.GetCounter("perf_regression_detection_errors_total", map[string]string{"alert": p.request.Alert.DisplayName}).Inc(1)
 			errs = append(errs, err)
 			continue
 		}

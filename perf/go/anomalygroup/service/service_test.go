@@ -49,7 +49,7 @@ func TestCreateNewAnomalyGroup(t *testing.T) {
 		"sub", "rev", "domain-name", "benchmark-name",
 		int64(100), int64(200), "REPORT").Return("123", nil)
 
-	created := metrics2.GetCounter("anomalygroup_created", map[string]string{"sub_name": "sub"})
+	created := metrics2.GetCounter("anomalygroup_created_total", map[string]string{"sub_name": "sub"})
 	createdBefore := created.Get()
 
 	_, err := service.CreateNewAnomalyGroup(ctx, req)

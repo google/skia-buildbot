@@ -280,10 +280,10 @@ func newAnomalyApiClient(cpClient ChromePerfClient, git perfgit.Git, config *con
 		chromeperfClient:   cpClient,
 		perfGit:            git,
 		config:             config,
-		sendAnomalyCalled:  metrics2.GetCounter("chrome_perf_send_anomaly_called"),
-		sendAnomalyFailed:  metrics2.GetCounter("chrome_perf_send_anomaly_failed"),
-		getAnomaliesCalled: metrics2.GetCounter("chrome_perf_get_anomalies_called"),
-		getAnomaliesFailed: metrics2.GetCounter("chrome_perf_get_anomalies_failed"),
+		sendAnomalyCalled:  metrics2.GetCounter("chrome_perf_send_anomaly_called_total"),
+		sendAnomalyFailed:  metrics2.GetCounter("chrome_perf_send_anomaly_failed_total"),
+		getAnomaliesCalled: metrics2.GetCounter("chrome_perf_get_anomalies_called_total"),
+		getAnomaliesFailed: metrics2.GetCounter("chrome_perf_get_anomalies_failed_total"),
 	}
 }
 

@@ -84,7 +84,7 @@ func (s *anomalygroupService) CreateNewAnomalyGroup(
 		return nil, fmt.Errorf(
 			"error when calling CreateNewAnomalyGroup. Params: %s", req)
 	}
-	metrics2.GetCounter("anomalygroup_created", map[string]string{
+	metrics2.GetCounter("anomalygroup_created_total", map[string]string{
 		"sub_name": req.SubscriptionName,
 	}).Inc(1)
 	return &ag.CreateNewAnomalyGroupResponse{

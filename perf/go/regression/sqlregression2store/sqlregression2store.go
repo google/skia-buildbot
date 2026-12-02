@@ -431,7 +431,7 @@ func New(db pool.Pool, alertConfigProvider alerts.ConfigProvider, instanceConfig
 		statements:          templates,
 		alertConfigProvider: alertConfigProvider,
 		instanceConfig:      instanceConfig,
-		suspectAnomalyOverlapCounter: metrics2.GetCounter("anomaly_bounds_refiner_warnings", map[string]string{
+		suspectAnomalyOverlapCounter: metrics2.GetCounter("anomaly_bounds_refiner_warnings_total", map[string]string{
 			"cause": "sqlregressions2store.regressions_with_unexpected_range",
 		}),
 	}, nil
@@ -529,7 +529,7 @@ func (s *SQLRegression2Store) rangeFilteredByTraceId(ctx context.Context, begin,
 // again; KMeans regressions are updated in place and are counted on every
 // update.
 func regressionFoundCounter(direction, subName string) metrics2.Counter {
-	return metrics2.GetCounter("perf_regression2_store_found", map[string]string{
+	return metrics2.GetCounter("perf_regression2_store_found_total", map[string]string{
 		"direction": direction,
 		"sub_name":  subName,
 	})

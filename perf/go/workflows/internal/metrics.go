@@ -12,18 +12,18 @@ import (
 // Names of the metrics emitted from workflow code.
 const (
 	// anomalyGroupIgnoredMetric counts groups whose action is NOACTION.
-	anomalyGroupIgnoredMetric = "anomalygroup_ignored"
+	anomalyGroupIgnoredMetric = "anomalygroup_ignored_total"
 
 	// anomalyGroupReportedMetric counts groups for which a bug was filed.
-	anomalyGroupReportedMetric = "anomalygroup_reported"
+	anomalyGroupReportedMetric = "anomalygroup_reported_total"
 
 	// anomalyGroupBisectedMetric counts groups whose bisection completed and
 	// was post-processed.
-	anomalyGroupBisectedMetric = "anomalygroup_bisected"
+	anomalyGroupBisectedMetric = "anomalygroup_bisected_total"
 
 	// anomalyGroupCulpritFoundMetric counts bisections whose culprits were
 	// persisted.
-	anomalyGroupCulpritFoundMetric = "anomalygroup_culprit_found"
+	anomalyGroupCulpritFoundMetric = "anomalygroup_culprit_found_total"
 
 	// autobisectionResultMetric counts saved autobisection results by their
 	// status label: INSIGNIFICANT (the sandwich verification found no

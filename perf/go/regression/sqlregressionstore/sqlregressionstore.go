@@ -123,8 +123,8 @@ func New(db pool.Pool) (*SQLRegressionStore, error) {
 	return &SQLRegressionStore{
 		db:                         db,
 		statements:                 statements,
-		regressionFoundCounterLow:  metrics2.GetCounter("perf_regression_store_found", map[string]string{"direction": "low"}),
-		regressionFoundCounterHigh: metrics2.GetCounter("perf_regression_store_found", map[string]string{"direction": "high"}),
+		regressionFoundCounterLow:  metrics2.GetCounter("perf_regression_store_found_total", map[string]string{"direction": "low"}),
+		regressionFoundCounterHigh: metrics2.GetCounter("perf_regression_store_found_total", map[string]string{"direction": "high"}),
 	}, nil
 }
 

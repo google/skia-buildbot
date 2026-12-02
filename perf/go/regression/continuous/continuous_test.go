@@ -251,7 +251,7 @@ func createArgsForReportRegressions(t *testing.T) (*Continuous, *regression.Regr
 		instanceConfig:    i,
 		flags:             f,
 		current:           &alerts.Alert{},
-		regressionCounter: metrics2.GetCounter("continuous_regression_found"),
+		regressionCounter: metrics2.GetCounter("continuous_regression_found_total"),
 		urlProvider:       *urlprovider.New(pg),
 	}
 

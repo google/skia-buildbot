@@ -1355,7 +1355,7 @@ Every interaction flow across the system is cataloged under its respective trigg
      - If `GroupActionType_REPORT`:
        - Calls `processAnomaliesAsReporting` executing `csaToken().NotifyUserOfAnomaly` ([`culprit_service_activity.go:43`](../../go/workflows/internal/culprit_service_activity.go#L43)) to file a Buganizer report.
      - If `GroupActionType_NOACTION`:
-       - Increments counter metric `anomalygroup_ignored` and completes without action.
+       - Increments counter metric `anomalygroup_ignored_total` and completes without action.
 - **Level 3: Instance Support Matrix**
   Supported on instances configuring `TemporalConfig.GroupingTaskQueue` (Chrome and Fuchsia instances).
 

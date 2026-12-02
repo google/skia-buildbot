@@ -124,7 +124,7 @@ func New(
 		pollingDelay:      pollingClusteringDelay,
 		instanceConfig:    instanceConfig,
 		flags:             flags,
-		regressionCounter: metrics2.GetCounter("continuous_regression_found"),
+		regressionCounter: metrics2.GetCounter("continuous_regression_found_total"),
 		regressionRefiner: regressionRefiner,
 	}
 }
@@ -222,9 +222,9 @@ func (c *Continuous) buildTraceConfigsMapChannelEventDriven(ctx context.Context)
 	} else {
 
 		// nackCounter is the number files we weren't able to ingest.
-		nackCounter := metrics2.GetCounter("nack", nil)
+		nackCounter := metrics2.GetCounter("nack_total", nil)
 		// ackCounter is the number files we were able to ingest.
-		ackCounter := metrics2.GetCounter("ack", nil)
+		ackCounter := metrics2.GetCounter("ack_total", nil)
 		go func() {
 			for {
 				if err := ctx.Err(); err != nil {

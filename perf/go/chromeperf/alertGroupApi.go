@@ -167,7 +167,7 @@ func NewAlertGroupApiClient(ctx context.Context) (AlertGroupApiClient, error) {
 func newAlertGroupApiClient(cpClient ChromePerfClient) AlertGroupApiClient {
 	return &alertGroupApiClientImpl{
 		chromeperfClient:           cpClient,
-		getAlertGroupDetailsCalled: metrics2.GetCounter("chrome_perf_get_alertgroup_details_called"),
-		getAlertGroupDetailsFailed: metrics2.GetCounter("chrome_perf_get_alertgroup_details_failed"),
+		getAlertGroupDetailsCalled: metrics2.GetCounter("chrome_perf_get_alertgroup_details_called_total"),
+		getAlertGroupDetailsFailed: metrics2.GetCounter("chrome_perf_get_alertgroup_details_failed_total"),
 	}
 }

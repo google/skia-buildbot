@@ -168,7 +168,7 @@ func NewDataFrameIterator(
 	// Record the total number of floating point values that were just queried
 	// fron the database. Since we know the size of a float we can use this to
 	// roughly estimate the MB/s of regression detection.
-	metrics2.GetCounter("perf_regression_detection_floats").Inc(int64(len(df.Header) * len(df.TraceSet)))
+	metrics2.GetCounter("perf_regression_detection_floats_total").Inc(int64(len(df.Header) * len(df.TraceSet)))
 
 	return newSlicer(df, windowSize, alert, anomalyConfig, refinerName), nil
 }
