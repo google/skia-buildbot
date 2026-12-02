@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "supported_branches",
@@ -6,7 +7,7 @@ go_library(
     importpath = "go.skia.org/infra/datahopper/go/supported_branches",
     visibility = ["//visibility:public"],
     deps = [
-        "//go/cq",
+        "//go/git",
         "//go/gitiles",
         "//go/metrics2",
         "//go/skerr",
@@ -16,6 +17,26 @@ go_library(
         "//go/swarming/v2:swarming",
         "//go/util",
         "//task_scheduler/go/specs",
+    ],
+)
+
+go_test(
+    name = "supported_branches_test",
+    srcs = ["supported_branches_test.go"],
+    embed = [":supported_branches"],
+    deps = [
+        "//go/git",
+        "//go/gitiles",
+        "//go/gitiles/mocks",
+        "//go/metrics2",
+        "//go/metrics2/testutils",
+        "//go/supported_branches",
+        "//go/swarming",
+        "//go/swarming/v2/mocks",
+        "//go/testutils",
+        "//task_scheduler/go/specs",
+        "@com_github_prometheus_client_golang//prometheus",
+        "@com_github_stretchr_testify//require",
         "@org_chromium_go_luci//swarming/proto/api_v2",
     ],
 )

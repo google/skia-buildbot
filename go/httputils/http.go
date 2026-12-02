@@ -274,6 +274,19 @@ func NewConfiguredTimeoutClient(dialTimeout, reqTimeout time.Duration) *http.Cli
 	})
 }
 
+// HTTPStatusError is returned by Response2xxOnlyTransport and
+// Response2xxAnd3xxTransport when a server returns a non-matching status code.
+type HTTPStatusError struct {
+	StatusCode int
+	Method     string
+	URL        string
+	Response   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("Got error response status code %d from the HTTP %s request to %s\nResponse: %s", e.StatusCode, e.Method, e.URL, e.Response)
+}
+
 // Response2xxOnlyTransport is a RoundTripper that transforms non-2xx HTTP responses to an error
 // return value. Delegates all requests to the wrapped RoundTripper, which must be non-nil. Add this
 // behavior to an existing client with Response2xxOnly below.
@@ -285,7 +298,12 @@ type Response2xxOnlyTransport struct {
 func (t Response2xxOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.RoundTripper.RoundTrip(req)
 	if err == nil && resp != nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
-		return nil, skerr.Fmt("Got error response status code %d from the HTTP %s request to %s\nResponse: %s", resp.StatusCode, req.Method, req.URL, ReadAndClose(resp.Body))
+		return nil, skerr.Wrap(&HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Method:     req.Method,
+			URL:        req.URL.String(),
+			Response:   ReadAndClose(resp.Body),
+		})
 	}
 	return resp, err
 }
@@ -313,7 +331,12 @@ type Response2xxAnd3xxTransport struct {
 func (t Response2xxAnd3xxTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.RoundTripper.RoundTrip(req)
 	if err == nil && resp != nil && (resp.StatusCode < 200 || resp.StatusCode > 399) {
-		return nil, skerr.Fmt("Got error response status code %d from the HTTP %s request to %s\nResponse: %s", resp.StatusCode, req.Method, req.URL, ReadAndClose(resp.Body))
+		return nil, skerr.Wrap(&HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Method:     req.Method,
+			URL:        req.URL.String(),
+			Response:   ReadAndClose(resp.Body),
+		})
 	}
 	return resp, err
 }

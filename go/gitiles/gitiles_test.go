@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"testing"
@@ -24,6 +26,7 @@ import (
 	git_testutils "go.skia.org/infra/go/git/testutils"
 	"go.skia.org/infra/go/git/testutils/mem_git"
 	"go.skia.org/infra/go/gitstore/mem_gitstore"
+	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/mockhttpclient"
 	"go.skia.org/infra/go/testutils"
 	"go.skia.org/infra/go/vcsinfo"
@@ -767,6 +770,35 @@ func TestGetAuthenticatedURL(t *testing.T) {
 			actual, err := GetAuthenticatedURL(tc.input)
 			require.NoError(t, err)
 			require.Equal(t, tc.expect, actual)
+		})
+	}
+}
+
+func TestReadFileAtRef_ErrNotFound(t *testing.T) {
+	const fileURL = "https://fake.googlesource.com/a/repo/+show/main/missing.txt?format=TEXT"
+	for _, tc := range []struct {
+		name           string
+		wrap2xxOnly    bool
+		statusCode     int
+		expectNotFound bool
+	}{
+		{name: "plain client 404", statusCode: http.StatusNotFound, expectNotFound: true},
+		{name: "plain client 500", statusCode: http.StatusInternalServerError, expectNotFound: false},
+		{name: "2xx-only client 404", wrap2xxOnly: true, statusCode: http.StatusNotFound, expectNotFound: true},
+		{name: "2xx-only client 500", wrap2xxOnly: true, statusCode: http.StatusInternalServerError, expectNotFound: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			urlMock := mockhttpclient.NewURLMock()
+			urlMock.MockOnce(fileURL, mockhttpclient.MockGetError(http.StatusText(tc.statusCode), tc.statusCode))
+			client := urlMock.Client()
+			if tc.wrap2xxOnly {
+				client = httputils.Response2xxOnly(client)
+			}
+			r, err := NewRepoWithClient("https://fake.googlesource.com/repo", client)
+			require.NoError(t, err)
+			_, err = r.ReadFileAtRef(t.Context(), "missing.txt", "main")
+			require.Error(t, err)
+			require.Equal(t, tc.expectNotFound, errors.Is(err, ErrNotFound))
 		})
 	}
 }

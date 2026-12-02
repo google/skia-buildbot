@@ -29,6 +29,7 @@ go_test(
         "//go/git/testutils",
         "//go/git/testutils/mem_git",
         "//go/gitstore/mem_gitstore",
+        "//go/httputils",
         "//go/mockhttpclient",
         "//go/testutils",
         "//go/vcsinfo",

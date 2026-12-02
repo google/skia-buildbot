@@ -131,8 +131,8 @@ func WriteConfig(f string, c *SupportedBranchesConfig) error {
 }
 
 // ReadConfigFromRepo reads a SupportedBranchesConfig from the given repo.
-func ReadConfigFromRepo(repo *gitiles.Repo) (*SupportedBranchesConfig, error) {
-	contents, err := repo.ReadFileAtRef(context.Background(), SUPPORTED_BRANCHES_FILE, "infra/config")
+func ReadConfigFromRepo(ctx context.Context, repo gitiles.GitilesRepo) (*SupportedBranchesConfig, error) {
+	contents, err := repo.ReadFileAtRef(ctx, SUPPORTED_BRANCHES_FILE, SUPPORTED_BRANCHES_REF)
 	if err != nil {
 		return nil, err
 	}

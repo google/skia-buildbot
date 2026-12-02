@@ -42,6 +42,13 @@ goroutine has not successfully queried for Swarming bots for some time. See the
 alert for which pool and server is failing. You should check the logs to try
 to diagnose what's failing.
 
+## supported_branches_metrics
+
+The [supported branches
+metrics](https://skia.googlesource.com/buildbot/+show/main/datahopper/go/supported_branches/supported_branches.go)
+goroutine has not successfully updated supported-branch and bot-task matching
+metrics for some time. Check the Datahopper logs for Gitiles or Swarming errors.
+
 ## firestore_backup_metrics
 
 The [Firestore backup

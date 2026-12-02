@@ -70,6 +70,9 @@ var (
 	// ErrStopIteration is an error returned from a helper function passed to
 	// LogFn which indicates that iteration over commits should stop.
 	ErrStopIteration = errors.New("stop iteration")
+
+	// ErrNotFound indicates that the requested resource was not found (HTTP 404).
+	ErrNotFound = errors.New("not found")
 )
 
 // GetAuthenticatedURL returns the authenticated endpoint associated with the given repo URL.
@@ -195,7 +198,15 @@ func (r *Repo) get(ctx context.Context, url string) (*http.Response, error) {
 	}
 	resp, err := httputils.GetWithContext(ctx, r.client, url)
 	if err != nil {
+		var statusErr *httputils.HTTPStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+			return nil, skerr.Wrapf(ErrNotFound, "%s", err)
+		}
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		util.Close(resp.Body)
+		return nil, skerr.Wrapf(ErrNotFound, "Request got status %q", resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
 		util.Close(resp.Body)

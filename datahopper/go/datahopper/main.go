@@ -205,7 +205,7 @@ func main() {
 	}
 
 	// Collect metrics for supported branches.
-	supported_branches.Start(ctx, *repoUrls, httpClient, swarmClient, *swarmingPools)
+	supported_branches.Start(ctx, *repoUrls, httpClient, swarmClient, *swarmingServer, *swarmingPools)
 
 	// Metrics for last modification timestamp of go.mod.
 	goModRepos := map[string][]string{}

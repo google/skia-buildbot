@@ -37,6 +37,9 @@ func TestResponse2xxOnly(t *testing.T) {
 		resp, err := c.Get(s.URL + "/get?code=" + strconv.Itoa(code))
 		if expectError {
 			require.Error(t, err)
+			var statusErr *HTTPStatusError
+			require.ErrorAs(t, err, &statusErr)
+			require.Equal(t, code, statusErr.StatusCode)
 		} else {
 			require.NoError(t, err)
 			require.Equal(t, code, resp.StatusCode)
