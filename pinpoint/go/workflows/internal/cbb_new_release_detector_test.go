@@ -149,6 +149,7 @@ func TestSendCbbBrowserVersionsErrorEmail_Edge_OmitsStpGuidance(t *testing.T) {
 	assert.Contains(t, capturedBody, "browser version conflict: edge stable has both 130.0.2849.46 and 130.0.2849.52")
 	assert.Contains(t, capturedBody, "win-victus-perf-cbb")
 	assert.Contains(t, capturedBody, "win-arm64-snapdragon-elite-perf-cbb")
+	assert.Contains(t, capturedBody, "win-dell-pro-16-perf-cbb")
 	assert.NotContains(t, capturedBody, "safari_technology_preview")
 	assert.NotContains(t, capturedBody, "cipd ")
 	assert.NotContains(t, capturedBody, "developer.apple.com")

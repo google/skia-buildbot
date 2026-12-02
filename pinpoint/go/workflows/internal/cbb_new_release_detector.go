@@ -96,6 +96,7 @@ var platformBots = map[string][]string{
 	"windows": {
 		"win-victus-perf-cbb",
 		"win-arm64-snapdragon-elite-perf-cbb",
+		"win-dell-pro-16-perf-cbb",
 	},
 	"android": {
 		"android-pixel-tangor-perf-cbb",
@@ -125,6 +126,7 @@ var safariConfigs = map[string]int32{
 var edgeConfigs = map[string]int32{
 	"win-victus-perf-cbb":                 4,
 	"win-arm64-snapdragon-elite-perf-cbb": 4,
+	"win-dell-pro-16-perf-cbb":            10,
 }
 
 // CbbNewReleaseDetectorWorkflow is the most basic Workflow Definition.
