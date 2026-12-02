@@ -7,6 +7,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,6 +35,11 @@ import (
 const (
 	DefaultNumWorkers = 10
 
+	// Cap per-sync gclient parallelism (gclient's default scales with CPU
+	// count) to limit disk contention when multiple sync workers run
+	// concurrently.
+	gclientSyncJobs   = 8
+	gitCacheTrashDir  = ".trash"
 	syncTimeout       = 15 * time.Minute
 	metricSyncing     = "task_scheduler_jc_syncing"
 	metricSyncTimeout = "task_scheduler_sync_timeout"
@@ -52,6 +58,7 @@ type Syncer struct {
 	workdir       string
 	tmpDir        string
 	useGitCache   bool
+	cleanupWg     sync.WaitGroup
 }
 
 // New returns a Syncer instance.
@@ -68,6 +75,9 @@ func New(ctx context.Context, repos repograph.Map, depotToolsDir, workdir string
 	if err := s.cleanupTempDirs(ctx); err != nil {
 		return nil, skerr.Wrap(err)
 	}
+	if s.useGitCache && s.workdir != "" {
+		s.cleanupGitCaches(numWorkers)
+	}
 	for i := 0; i < numWorkers; i++ {
 		go func(i int) {
 			for f := range queue {
@@ -81,6 +91,7 @@ func New(ctx context.Context, repos repograph.Map, depotToolsDir, workdir string
 // Close frees up resources used by the Syncer.
 func (s *Syncer) Close() error {
 	close(s.queue)
+	s.cleanupWg.Wait()
 	return nil
 }
 
@@ -96,6 +107,112 @@ func (s *Syncer) cleanupTempDirs(ctx context.Context) error {
 	}
 	sklog.Infof("Finished cleaning up temp dir %s", s.tmpDir)
 	return nil
+}
+
+func (s *Syncer) gitCacheRoot() string {
+	return filepath.Join(s.workdir, "cache")
+}
+
+func (s *Syncer) gitCacheDir(workerID int) string {
+	return filepath.Join(s.gitCacheRoot(), strconv.Itoa(workerID))
+}
+
+// cleanupGitCaches moves stale worker cache directories (id >= numWorkers) and
+// any active bare git cache mirror containing a "shallow" file into a sibling
+// ".trash" directory on the same filesystem, then deletes ".trash" in the
+// background. Git silently disables --shared local clones when the source repo
+// is shallow, falling back to a full git-upload-pack transfer on every sync;
+// renaming atomically avoids leaving a half-deleted mirror without "shallow" if
+// startup is interrupted, so git_cache cleanly re-bootstraps a full mirror.
+// (Removing only "shallow" would corrupt the mirror because boundary commits
+// lack parent objects.) Cleanup is best-effort and logs errors instead of
+// failing startup.
+func (s *Syncer) cleanupGitCaches(numWorkers int) {
+	cacheRoot := s.gitCacheRoot()
+	workerEntries, err := os.ReadDir(cacheRoot)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			sklog.Errorf("Failed reading git cache root %s: %s", cacheRoot, err)
+		}
+		return
+	}
+
+	trashDir := filepath.Join(cacheRoot, gitCacheTrashDir)
+	hasTrash := false
+	if _, err := os.Stat(trashDir); err == nil {
+		hasTrash = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		sklog.Errorf("Failed stating git cache trash dir %s: %s", trashDir, err)
+	}
+
+	trashSeq := 0
+	moveToTrash := func(src, label string) {
+		if err := os.MkdirAll(trashDir, os.ModePerm); err != nil {
+			sklog.Errorf("Failed creating git cache trash dir %s: %s", trashDir, err)
+			return
+		}
+		trashSeq++
+		dst := filepath.Join(trashDir, fmt.Sprintf("%d-%d-%s", time.Now().UnixNano(), trashSeq, label))
+		if err := os.Rename(src, dst); err != nil {
+			sklog.Errorf("Failed moving %s to %s: %s", src, dst, err)
+			return
+		}
+		hasTrash = true
+	}
+
+	for _, workerEntry := range workerEntries {
+		if !workerEntry.IsDir() {
+			continue
+		}
+		workerID, err := strconv.Atoi(workerEntry.Name())
+		if err != nil || workerID < 0 || strconv.Itoa(workerID) != workerEntry.Name() {
+			continue
+		}
+		workerDir := s.gitCacheDir(workerID)
+		if workerID >= numWorkers {
+			sklog.Infof("Moving stale git cache dir %s to trash (numWorkers=%d)", workerDir, numWorkers)
+			moveToTrash(workerDir, workerEntry.Name())
+			continue
+		}
+		repoEntries, err := os.ReadDir(workerDir)
+		if err != nil {
+			sklog.Errorf("Failed reading git cache worker dir %s: %s", workerDir, err)
+			continue
+		}
+		for _, repoEntry := range repoEntries {
+			if !repoEntry.IsDir() {
+				continue
+			}
+			repoDir := filepath.Join(workerDir, repoEntry.Name())
+			shallowPath := filepath.Join(repoDir, "shallow")
+			info, err := os.Stat(shallowPath)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					sklog.Errorf("Failed stating %s: %s", shallowPath, err)
+				}
+				continue
+			}
+			if info.IsDir() {
+				continue
+			}
+			sklog.Warningf("Moving shallow git cache mirror %s to trash so git_cache re-bootstraps a full mirror", repoDir)
+			moveToTrash(repoDir, workerEntry.Name()+"-"+repoEntry.Name())
+		}
+	}
+
+	if hasTrash {
+		s.cleanupWg.Add(1)
+		go func() {
+			defer s.cleanupWg.Done()
+			start := time.Now()
+			sklog.Infof("Removing git cache trash dir %s in background", trashDir)
+			if err := os.RemoveAll(trashDir); err != nil {
+				sklog.Errorf("Failed removing git cache trash dir %s: %s", trashDir, err)
+				return
+			}
+			sklog.Infof("Finished removing git cache trash dir %s in %s", trashDir, time.Since(start))
+		}()
+	}
 }
 
 // TempGitRepo creates a git repository in a subdirectory of a temporary
@@ -136,7 +253,7 @@ func (s *Syncer) TempGitRepo(ctx context.Context, rs types.RepoState, fn func(*g
 		defer util.RemoveAll(tmp)
 		cacheDir := ""
 		if s.useGitCache {
-			cacheDir = path.Join(s.workdir, "cache", fmt.Sprintf("%d", workerId))
+			cacheDir = s.gitCacheDir(workerId)
 		}
 		gr, err := tempGitRepoGclient(ctx, rs, s.depotToolsDir, cacheDir, tmp)
 		if err != nil {
@@ -313,24 +430,7 @@ func tempGitRepoGclient(ctx context.Context, rs types.RepoState, depotToolsDir, 
 		patchRepo = rs.PatchRepo
 		patchRepoName = strings.TrimSuffix(path.Base(rs.PatchRepo), ".git")
 	}
-	cmd = []string{
-		vpythonBinary, "-u", gclientPath, "sync",
-		"--revision", fmt.Sprintf("%s@%s", projectName, rs.Revision),
-		"--reset", "--force", "--ignore_locks", "--nohooks", "--noprehooks",
-		"-v", "-v", "-v", // Delete this if/when logs are too verbose.
-	}
-	if gitCacheDir == "" {
-		cmd = append(cmd, "--shallow")
-	}
-	if ctx.Value(SkipDownloadTopicsKey) == nil {
-		cmd = append(cmd, "--download-topics")
-	}
-	if rs.IsTryJob() {
-		gerritRef := fmt.Sprintf("refs/changes/%s/%s/%s", rs.Issue[len(rs.Issue)-2:], rs.Issue, rs.Patchset)
-		cmd = append(cmd, "--patch-ref", fmt.Sprintf("%s@%s:%s", patchRepoName, rs.Revision, gerritRef))
-	} else {
-		cmd = append(cmd, "--revision", fmt.Sprintf("%s@%s", projectName, rs.Revision))
-	}
+	cmd, syncTarget := buildGclientSyncCmd(vpythonBinary, gclientPath, rs, projectName, patchRepoName, gitCacheDir == "", ctx.Value(SkipDownloadTopicsKey) == nil)
 
 	// Copy the global git config file into the temporary directory.
 	// bot_update modifies this file, which causes problems when there are
@@ -388,7 +488,7 @@ func tempGitRepoGclient(ctx context.Context, rs types.RepoState, depotToolsDir, 
 				"repo":     rs.Repo,
 			}).Update(1)
 		}
-		return nil, skerr.Wrapf(err, "syncing to %s", cmd[len(cmd)-1])
+		return nil, skerr.Wrapf(err, "syncing to %s", syncTarget)
 	}
 	if dur > 5*time.Minute {
 		sklog.Warningf("'gclient sync' took %s for %v; output: %s", dur, rs, out)
@@ -414,4 +514,29 @@ func tempGitRepoGclient(ctx context.Context, rs types.RepoState, depotToolsDir, 
 	}
 
 	return co, nil
+}
+
+// buildGclientSyncCmd builds the full vpython + gclient sync command line and
+// returns the sync target string (project@rev or patchRepo@rev:ref) for use in
+// error messages.
+func buildGclientSyncCmd(vpythonBinary, gclientPath string, rs types.RepoState, projectName, patchRepoName string, shallow, downloadTopics bool) ([]string, string) {
+	target := fmt.Sprintf("%s@%s", projectName, rs.Revision)
+	cmd := []string{
+		vpythonBinary, "-u", gclientPath, "sync",
+		"--revision", target,
+		"--reset", "--force", "--nohooks", "--noprehooks",
+		"--jobs", strconv.Itoa(gclientSyncJobs),
+	}
+	if shallow {
+		cmd = append(cmd, "--shallow")
+	}
+	if downloadTopics {
+		cmd = append(cmd, "--download-topics")
+	}
+	if rs.IsTryJob() {
+		gerritRef := fmt.Sprintf("refs/changes/%s/%s/%s", rs.Issue[len(rs.Issue)-2:], rs.Issue, rs.Patchset)
+		target = fmt.Sprintf("%s@%s:%s", patchRepoName, rs.Revision, gerritRef)
+		cmd = append(cmd, "--patch-ref", target)
+	}
+	return cmd, target
 }
