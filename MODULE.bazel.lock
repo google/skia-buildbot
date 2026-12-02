@@ -1200,8 +1200,8 @@
         "bzlTransitiveDigest": "zFQPREJgEyD5QTfHAufFaMmv8NhrkP1NqmMjt7sTzwM=",
         "usagesDigest": "da5fH/t0uO4LcftLx08z3bjwXlYngTYVvSu+n02F6yY=",
         "recordedFileInputs": {
-          "@@//kube/basealpine/basealpine-with-git.lock.json": "2d59b46530dbfd5b7d9ff97adb4f0b04cd9adc955c638be58dcdee4853d96fc3",
-          "@@//kube/basealpine/basealpine.lock.json": "56d24095bcabad079429bd2828b36f1dcf61ea66b4fa9eb0a56a3ed6850f5ae4"
+          "@@//kube/basealpine/basealpine-with-git.lock.json": "2c011c4117df4d85626fbe8b8fb382523904925bdf49f2baf18e18e74495219c",
+          "@@//kube/basealpine/basealpine.lock.json": "48f4439e07aaa4372ad32d384c7c3051995268bd71ce9d6a439dce5da38eaf76"
         },
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -1280,34 +1280,34 @@
               "data_checksum": "sha256-s61F7Af9GqyuDEyGzbcJqMUX/yXdoW/B2bZ4fdI82cs="
             }
           },
-          "basealpine-apk-install_busybox_x86_64_1.37.0-r20": {
+          "basealpine-apk-install_busybox_x86_64_1.37.0-r21": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox",
-              "version": "1.37.0-r20",
+              "version": "1.37.0-r21",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r20.apk",
-              "signature_range": "bytes=0-719",
-              "signature_checksum": "sha1-THoNS04TIsp+wUZFFOLLg9HbLEE=",
-              "control_range": "bytes=720-2438",
-              "control_checksum": "sha1-Pp11KIKAs8SS6R8w4SbCQA0XAbM=",
-              "data_range": "bytes=2439-506115",
-              "data_checksum": "sha256-osk0u9N0X3yj1v9T/2GBmk4J2wYVgdkh6IJMYqy688o="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r21.apk",
+              "signature_range": "bytes=0-721",
+              "signature_checksum": "sha1-zoS/EEj41AQYtFNRwoerWYNroaU=",
+              "control_range": "bytes=722-2437",
+              "control_checksum": "sha1-eZEpN9y4A2CxiWQXtFc551kYJhI=",
+              "data_range": "bytes=2438-506119",
+              "data_checksum": "sha256-I8uOow8ZGFkf7vlT3s6NyVN/CoF2HsgtGaLnZrABiu0="
             }
           },
-          "basealpine-apk-install_busybox-binsh_x86_64_1.37.0-r20": {
+          "basealpine-apk-install_busybox-binsh_x86_64_1.37.0-r21": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox-binsh",
-              "version": "1.37.0-r20",
+              "version": "1.37.0-r21",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r20.apk",
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r21.apk",
               "signature_range": "bytes=0-720",
-              "signature_checksum": "sha1-g4IgYhh6zPcrlGvvg7/Dk3EqiLQ=",
-              "control_range": "bytes=721-1282",
-              "control_checksum": "sha1-rNSVswVIMaejMTeqWiumGToIotI=",
-              "data_range": "bytes=1283-1565",
-              "data_checksum": "sha256-oAxrS9X5yY3QyZCyzQHteb60ScFsEOTz1LsErJR442c="
+              "signature_checksum": "sha1-cYXF0puKk1GhWoXh84LZqEYdw84=",
+              "control_range": "bytes=721-1279",
+              "control_checksum": "sha1-eePV5ch6RZLFxnImFPsNq1SJn5Y=",
+              "data_range": "bytes=1280-1563",
+              "data_checksum": "sha256-g6Ci2CxAuF+l9wjsoXl+1FKEM+eXpJo3Zw9dz97ZYec="
             }
           },
           "basealpine-apk-install_bash_x86_64_5.2.37-r0": {
@@ -1481,34 +1481,34 @@
               "data_checksum": "sha256-s61F7Af9GqyuDEyGzbcJqMUX/yXdoW/B2bZ4fdI82cs="
             }
           },
-          "basealpine-with-git-apk-install_busybox_x86_64_1.37.0-r20": {
+          "basealpine-with-git-apk-install_busybox_x86_64_1.37.0-r21": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox",
-              "version": "1.37.0-r20",
+              "version": "1.37.0-r21",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r20.apk",
-              "signature_range": "bytes=0-719",
-              "signature_checksum": "sha1-THoNS04TIsp+wUZFFOLLg9HbLEE=",
-              "control_range": "bytes=720-2438",
-              "control_checksum": "sha1-Pp11KIKAs8SS6R8w4SbCQA0XAbM=",
-              "data_range": "bytes=2439-506115",
-              "data_checksum": "sha256-osk0u9N0X3yj1v9T/2GBmk4J2wYVgdkh6IJMYqy688o="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r21.apk",
+              "signature_range": "bytes=0-721",
+              "signature_checksum": "sha1-zoS/EEj41AQYtFNRwoerWYNroaU=",
+              "control_range": "bytes=722-2437",
+              "control_checksum": "sha1-eZEpN9y4A2CxiWQXtFc551kYJhI=",
+              "data_range": "bytes=2438-506119",
+              "data_checksum": "sha256-I8uOow8ZGFkf7vlT3s6NyVN/CoF2HsgtGaLnZrABiu0="
             }
           },
-          "basealpine-with-git-apk-install_busybox-binsh_x86_64_1.37.0-r20": {
+          "basealpine-with-git-apk-install_busybox-binsh_x86_64_1.37.0-r21": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox-binsh",
-              "version": "1.37.0-r20",
+              "version": "1.37.0-r21",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r20.apk",
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r21.apk",
               "signature_range": "bytes=0-720",
-              "signature_checksum": "sha1-g4IgYhh6zPcrlGvvg7/Dk3EqiLQ=",
-              "control_range": "bytes=721-1282",
-              "control_checksum": "sha1-rNSVswVIMaejMTeqWiumGToIotI=",
-              "data_range": "bytes=1283-1565",
-              "data_checksum": "sha256-oAxrS9X5yY3QyZCyzQHteb60ScFsEOTz1LsErJR442c="
+              "signature_checksum": "sha1-cYXF0puKk1GhWoXh84LZqEYdw84=",
+              "control_range": "bytes=721-1279",
+              "control_checksum": "sha1-eePV5ch6RZLFxnImFPsNq1SJn5Y=",
+              "data_range": "bytes=1280-1563",
+              "data_checksum": "sha256-g6Ci2CxAuF+l9wjsoXl+1FKEM+eXpJo3Zw9dz97ZYec="
             }
           },
           "basealpine-with-git-apk-install_bash_x86_64_5.2.37-r0": {
@@ -1571,19 +1571,19 @@
               "data_checksum": "sha256-/YgOioGOUhInJpIwHF5QZTFUb8Jo8de8xE2ko9X0oR8="
             }
           },
-          "basealpine-with-git-apk-install_libcrypto3_x86_64_3.5.9-r2": {
+          "basealpine-with-git-apk-install_libcrypto3_x86_64_3.5.10-r0": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "libcrypto3",
-              "version": "3.5.9-r2",
+              "version": "3.5.10-r0",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/libcrypto3-3.5.9-r2.apk",
-              "signature_range": "bytes=0-722",
-              "signature_checksum": "sha1-R0CgxrRiMgblyU0iVmMnzE3CJfY=",
-              "control_range": "bytes=723-1282",
-              "control_checksum": "sha1-GAkGX1sO/LpWkvXNhr7Cs7hwqfw=",
-              "data_range": "bytes=1283-1986918",
-              "data_checksum": "sha256-AFZv48gXwrUazMW1nfoJCopztGebXcAH6A5EGQmPN1k="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/libcrypto3-3.5.10-r0.apk",
+              "signature_range": "bytes=0-720",
+              "signature_checksum": "sha1-Q+9dLo3w/InLQOfY+5d7LuoLDDI=",
+              "control_range": "bytes=721-1280",
+              "control_checksum": "sha1-5Rj03/l2I/pmgwzBgX3LRK/u7gc=",
+              "data_range": "bytes=1281-1988199",
+              "data_checksum": "sha256-jdIg1VunKYF+kiknL09MpBWwNUx5pAvM8NzrQiYn+c0="
             }
           },
           "basealpine-with-git-apk-install_libunistring_x86_64_1.3-r0": {
@@ -1646,19 +1646,19 @@
               "data_checksum": "sha256-yGOkzMTdcSfUN+Q3lFPlxTinW7F2ThAstMG13trrSvw="
             }
           },
-          "basealpine-with-git-apk-install_libssl3_x86_64_3.5.9-r2": {
+          "basealpine-with-git-apk-install_libssl3_x86_64_3.5.10-r0": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "libssl3",
-              "version": "3.5.9-r2",
+              "version": "3.5.10-r0",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/libssl3-3.5.9-r2.apk",
-              "signature_range": "bytes=0-722",
-              "signature_checksum": "sha1-yZSB7vI1GaHdOqG6HdV4CLUpcaI=",
-              "control_range": "bytes=723-1290",
-              "control_checksum": "sha1-3Eb3+gMcVi5n1/2E4U7e80V5JGQ=",
-              "data_range": "bytes=1291-383786",
-              "data_checksum": "sha256-A9p3eH8QecTM1vRWQMhb3gnvsHDF1d9Qm8qozUrBIe8="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/libssl3-3.5.10-r0.apk",
+              "signature_range": "bytes=0-721",
+              "signature_checksum": "sha1-QXHyma50xJLYRg4Od/Pc8oSMv6k=",
+              "control_range": "bytes=722-1287",
+              "control_checksum": "sha1-gquAWJz8/BdbVd7wnlOa5//YyqQ=",
+              "data_range": "bytes=1288-384900",
+              "data_checksum": "sha256-wkXFaToMuhkTDgOHPNybI4LbfMSSp357yTHPFf/Cdzc="
             }
           },
           "basealpine-with-git-apk-install_zlib_x86_64_1.4-r0": {
