@@ -703,13 +703,13 @@ cipd.download_http(
     name = "lucicfg",
     cipd_package = "infra/tools/luci/lucicfg/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "66b5f4d53001b4411fef986db98fee6c229f809335fe048225bba0d93ef884e6",
-        "linux-arm64": "67a148889c4489f451defff6cc92aaa8961e210839eb72371050a22fc7143bcc",
-        "mac-amd64": "3e7fd3d703e5c060a444d22d3b5ff08ecead8138f2f45237367d30116d0680d3",
-        "mac-arm64": "e031e70077bc472d7dd8e59388d8a93a2315789ef4f282858f95998c39e19296",
-        "windows-amd64": "23a7f7095ef5681bf1893c39dea8cb6a5654b66b118a5feda829ebb763f95b31",
+        "linux-amd64": "b6619e68cc58f7c180a8bf4a8351e6f8e356370c2f0d4462ca87e28a0f0374fc",
+        "linux-arm64": "4e92ee4d253437037ad9432f4bfac05d3d3c0fb30609a57a15a410809ce869a6",
+        "mac-amd64": "c1c8cf130f9662ac39c56d2ce163a302353f4dc016a49afe8008a4b8e42a6264",
+        "mac-arm64": "184cf03b3f12e974b255b10935096074694afd62d0625baf0c663ff41a952e4e",
+        "windows-amd64": "17f652b51bf3767b924548f791be8d20b1f6683f1719261c669e0ebb56c88a48",
     },
-    tag = "git_revision:44237b1fb6b1d40408254d9157e2998f2c8c2720",
+    tag = "git_revision:2463c7b26f166ca70e295552bc7be460fb9d96b7",
 )
 use_repo(cipd, "lucicfg_linux-amd64")
 
