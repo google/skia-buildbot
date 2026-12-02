@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -58,6 +59,52 @@ func validatePath(path string) error {
 	return nil
 }
 
+type trackingWriter struct {
+	w        io.Writer
+	written  int64
+	writeErr error
+}
+
+func (tw *trackingWriter) Write(p []byte) (int, error) {
+	n, err := tw.w.Write(p)
+	tw.written += int64(n)
+	if err != nil && tw.writeErr == nil {
+		tw.writeErr = err
+	}
+	return n, err
+}
+
+func handleGCSOpenError(w http.ResponseWriter, r *http.Request, gcsPath, action string, err error) {
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		http.Error(w, "object not found", http.StatusNotFound)
+		return
+	}
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		sklog.Warningf("Client disconnected while %s %s: %s", action, gcsPath, err)
+		return
+	}
+	sklog.Errorf("Error %s %s: %s", action, gcsPath, err)
+	http.Error(w, "unknown error", http.StatusInternalServerError)
+}
+
+// setObjectHeaders sets Content-Type, Content-Encoding, and Content-Length on w.
+// When decompressed is true (GCS decompressive transcoding), Content-Encoding
+// and Content-Length are omitted because the body is served uncompressed with
+// unknown length.
+func setObjectHeaders(w http.ResponseWriter, contentType, contentEncoding string, contentLength int64, decompressed bool) {
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	if !decompressed {
+		if contentEncoding != "" {
+			w.Header().Set("Content-Encoding", contentEncoding)
+		}
+		if contentLength >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
+		}
+	}
+}
+
 func storageHandler(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	if err := validatePath(path); err != nil {
@@ -65,31 +112,48 @@ func storageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gcsPath := fmt.Sprintf("gs://%s/%s", *bucket, path)
-
 	obj := gcsClient.Bucket(*bucket).Object(path)
-	reader, err := obj.NewReader(r.Context())
-	if errors.Is(err, storage.ErrObjectNotExist) {
-		http.Error(w, "object not found", http.StatusNotFound)
+
+	if r.Method == http.MethodHead {
+		attrs, err := obj.Attrs(r.Context())
+		if err != nil {
+			handleGCSOpenError(w, r, gcsPath, "fetching attributes for", err)
+			return
+		}
+		// Without ReadCompressed(true), GCS transparently decompresses gzip-encoded
+		// objects on GET, so avoid advertising compressed headers on HEAD.
+		decompressed := strings.EqualFold(attrs.ContentEncoding, "gzip")
+		setObjectHeaders(w, attrs.ContentType, attrs.ContentEncoding, attrs.Size, decompressed)
+		w.WriteHeader(http.StatusOK)
 		return
-	} else if err != nil {
-		sklog.Errorf("Error creating object reader for %s: %s", gcsPath, err)
-		http.Error(w, "unknown error", http.StatusInternalServerError)
+	}
+
+	reader, err := obj.NewReader(r.Context())
+	if err != nil {
+		handleGCSOpenError(w, r, gcsPath, "creating object reader for", err)
 		return
 	}
 	defer util.Close(reader)
 
-	w.Header().Set("Content-Type", reader.Attrs.ContentType)
-	w.Header().Set("Content-Encoding", reader.Attrs.ContentEncoding)
-	size, err := io.Copy(w, reader)
+	expectedSize := reader.Remain()
+	setObjectHeaders(w, reader.Attrs.ContentType, reader.Attrs.ContentEncoding, expectedSize, reader.Attrs.Decompressed)
+	w.WriteHeader(http.StatusOK)
+
+	tw := &trackingWriter{w: w}
+	size, err := io.Copy(tw, reader)
 	if err != nil {
-		sklog.Errorf("Error reading object %s: %s", gcsPath, err)
-		http.Error(w, "unknown error", http.StatusInternalServerError)
+		if tw.writeErr != nil || errors.Is(r.Context().Err(), context.Canceled) {
+			sklog.Warningf("Client disconnected while streaming %s (sent %d/%d bytes): %s", gcsPath, tw.written, expectedSize, err)
+			return
+		}
+		// TODO(borenet): When expectedSize < 0 (chunked/decompressed), returning cleanly
+		// signals EOF to the client; aborting with panic(http.ErrAbortHandler)
+		// first requires httputils.LoggingRequestResponse to re-panic it.
+		sklog.Errorf("Error reading object %s from GCS (sent %d/%d bytes): %s", gcsPath, tw.written, expectedSize, err)
 		return
 	}
-	if size != reader.Attrs.Size {
-		errMsg := fmt.Sprintf("Read incorrect number of bytes for %s. Expected %d but read %d", gcsPath, reader.Attrs.Size, size)
-		sklog.Error(errMsg)
-		http.Error(w, errMsg, http.StatusInternalServerError)
+	if expectedSize >= 0 && size != expectedSize {
+		sklog.Errorf("Read incorrect number of bytes for %s. Expected %d but read %d", gcsPath, expectedSize, size)
 		return
 	}
 }
@@ -116,8 +180,19 @@ func main() {
 	if err != nil {
 		sklog.Fatal(err)
 	}
-	gcsHttpClient := httputils.DefaultClientConfig().WithTokenSource(ts).Client()
+	gcsHttpClientConfig := httputils.DefaultClientConfig().
+		WithTokenSource(ts).
+		WithResponseHeaderTimeout(time.Minute)
+	// Disable total response-body timeout so slow downloads of large artifacts
+	// aren't cut off mid-stream; ResponseHeaderTimeout still bounds TTFB.
+	gcsHttpClientConfig.RequestTimeout = 0
+	gcsHttpClient := gcsHttpClientConfig.Client()
 	gcsClient, err = storage.NewClient(ctx, option.WithScopes(storage.ScopeReadWrite), storage.WithJSONReads(), option.WithHTTPClient(gcsHttpClient))
+	if err != nil {
+		sklog.Fatal(err)
+	}
+	backupGCSHttpClient := httputils.DefaultClientConfig().WithTokenSource(ts).Client()
+	backupGCSClient, err := storage.NewClient(ctx, option.WithScopes(storage.ScopeReadWrite), storage.WithJSONReads(), option.WithHTTPClient(backupGCSHttpClient))
 	if err != nil {
 		sklog.Fatal(err)
 	}
@@ -130,7 +205,7 @@ func main() {
 
 	// Run file backup in a separate goroutine to avoid downtime if it fails.
 	go util.RepeatCtx(ctx, 15*time.Minute, func(ctx context.Context) {
-		if err := ensureBackups(ctx, gitilesRepo, backupHttpClient); err != nil {
+		if err := ensureBackups(ctx, backupGCSClient, gitilesRepo, backupHttpClient); err != nil {
 			sklog.Errorf("Failed backups: %s", err)
 		}
 	})
@@ -164,7 +239,7 @@ func gcsMirrorObjectPath(url, sha256 string) string {
 	return fmt.Sprintf("bazel/%s%s", sha256, ext)
 }
 
-func ensureBackups(ctx context.Context, repo gitiles.GitilesRepo, httpClient *http.Client) error {
+func ensureBackups(ctx context.Context, backupGCSClient *storage.Client, repo gitiles.GitilesRepo, httpClient *http.Client) error {
 	sklog.Infof("Backing up URLs from MODULE.bazel...")
 	contents, err := repo.ReadFile(ctx, "MODULE.bazel")
 	if err != nil {
@@ -182,7 +257,7 @@ func ensureBackups(ctx context.Context, repo gitiles.GitilesRepo, httpClient *ht
 		if !ok {
 			return skerr.Fmt("expected SingleDependency for %s (%s)", dep.GetID(), dep.GetFunction())
 		}
-		if err := maybeBackupURL(ctx, httpClient, singleDep.Version, singleDep.SHA256); err != nil {
+		if err := maybeBackupURL(ctx, backupGCSClient, httpClient, singleDep.Version, singleDep.SHA256); err != nil {
 			return skerr.Wrapf(err, "failed to back up %q (%s)", singleDep.ID, singleDep.Version)
 		}
 	}
@@ -190,7 +265,7 @@ func ensureBackups(ctx context.Context, repo gitiles.GitilesRepo, httpClient *ht
 	return nil
 }
 
-func maybeBackupURL(ctx context.Context, httpClient *http.Client, url, expectSha256 string) error {
+func maybeBackupURL(ctx context.Context, backupGCSClient *storage.Client, httpClient *http.Client, url, expectSha256 string) error {
 	// Per storage API docs, if the context is cancelled before Writer.Close()
 	// is called, the writes are not saved. We'll use this to ensure that the
 	// object doesn't end up existing if the digest doesn't match the
@@ -199,7 +274,7 @@ func maybeBackupURL(ctx context.Context, httpClient *http.Client, url, expectSha
 	defer cancel()
 
 	objectPath := gcsMirrorObjectPath(url, expectSha256)
-	obj := gcsClient.Bucket(*bucket).Object(objectPath)
+	obj := backupGCSClient.Bucket(*bucket).Object(objectPath)
 	if _, err := obj.Attrs(ctx); err == nil {
 		// The object already exists; nothing to do.
 		return nil

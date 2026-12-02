@@ -679,3 +679,52 @@ func TestClientConfig_WithRequestTimeout(t *testing.T) {
 	require.Equal(t, 15*time.Second, cfg.RequestTimeout)
 	require.Equal(t, 15*time.Second, cfg.Client().Timeout)
 }
+
+func TestClientConfig_ResponseHeaderTimeout(t *testing.T) {
+	t.Run("times out when headers stall", func(t *testing.T) {
+		release := make(chan struct{})
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(release)
+			s.Close()
+		}()
+
+		cfg := DefaultClientConfig().WithoutRetries().WithResponseHeaderTimeout(50 * time.Millisecond)
+		cfg.RequestTimeout = 0
+		cfg.Metrics = false
+		client := cfg.Client()
+
+		_, err := client.Get(s.URL)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "timeout awaiting response headers")
+	})
+
+	t.Run("allows slow body read after headers arrive", func(t *testing.T) {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			time.Sleep(100 * time.Millisecond)
+			_, _ = w.Write([]byte("done"))
+		}))
+		defer s.Close()
+
+		cfg := DefaultClientConfig().WithoutRetries().WithResponseHeaderTimeout(50 * time.Millisecond)
+		cfg.RequestTimeout = 0
+		cfg.Metrics = false
+		client := cfg.Client()
+
+		resp, err := client.Get(s.URL)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, "done", string(body))
+	})
+}

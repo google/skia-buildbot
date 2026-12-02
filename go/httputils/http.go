@@ -75,6 +75,9 @@ type ClientConfig struct {
 	// specified timeout.
 	DialTimeout time.Duration
 
+	// ResponseHeaderTimeout, if non-zero, sets http.Transport.ResponseHeaderTimeout.
+	ResponseHeaderTimeout time.Duration
+
 	// RequestTimeout, if non-zero, sets the http.Client.Timeout. The timeout applies until the
 	// response body is fully read. See more details in the docs for http.Client.Timeout.
 	RequestTimeout time.Duration
@@ -124,6 +127,12 @@ func (c ClientConfig) WithDialTimeout(dialTimeout time.Duration) ClientConfig {
 // WithRequestTimeout returns a new ClientConfig with the RequestTimeout set as specified.
 func (c ClientConfig) WithRequestTimeout(requestTimeout time.Duration) ClientConfig {
 	c.RequestTimeout = requestTimeout
+	return c
+}
+
+// WithResponseHeaderTimeout returns a new ClientConfig with the ResponseHeaderTimeout set as specified.
+func (c ClientConfig) WithResponseHeaderTimeout(timeout time.Duration) ClientConfig {
+	c.ResponseHeaderTimeout = timeout
 	return c
 }
 
@@ -187,10 +196,14 @@ func (c ClientConfig) WithRetryStatusCodes(codes ...int) ClientConfig {
 // token retrieval errors are treated as permanent and are not retried.
 func (c ClientConfig) Client() *http.Client {
 	var t http.RoundTripper = http.DefaultTransport
-	if c.DialTimeout != 0 {
-		t = &http.Transport{
-			Dial: ConfiguredDialTimeout(c.DialTimeout),
+	if c.DialTimeout != 0 || c.ResponseHeaderTimeout != 0 {
+		tr := &http.Transport{
+			ResponseHeaderTimeout: c.ResponseHeaderTimeout,
 		}
+		if c.DialTimeout != 0 {
+			tr.Dial = ConfiguredDialTimeout(c.DialTimeout)
+		}
+		t = tr
 	}
 	if c.Metrics {
 		t = NewMetricsTransport(t)
