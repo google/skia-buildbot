@@ -37,4 +37,4 @@ Key metrics: liveness_last_successful_git_sync_s
 The log error rate is elevated. There are a number of possible causes; check the
 logs and verify that things are working as expected.
 
-Key metrics: rate(num_log_lines{level="ERROR",app=~"gitsync.\*"}[30m])
+Key metrics: deriv(num_log_lines{level="ERROR",app=~"gitsync.\*"}[15m])

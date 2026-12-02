@@ -25,6 +25,7 @@ import (
 	"go.skia.org/infra/go/gitstore/bt_gitstore"
 	"go.skia.org/infra/go/gitstore/pubsub"
 	"go.skia.org/infra/go/metrics2"
+	"go.skia.org/infra/go/now"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/timer"
@@ -37,6 +38,15 @@ import (
 const (
 	// batchSize is the number of commits retrieved at a time from Gitiles.
 	batchSize = 10000
+
+	// consecutiveErrorsBeforeLogError is the number of consecutive repo.Update
+	// failures before escalating from warning to error logging.
+	consecutiveErrorsBeforeLogError = 3
+
+	// staleBranchRollbackGracePeriod is how long an ancestor branch head must
+	// be observed consistently before allowing a rewind that orphans commits.
+	// Evaluated on each polling tick (e.g. 5s in production).
+	staleBranchRollbackGracePeriod = 30 * time.Minute
 )
 
 var (
@@ -78,41 +88,133 @@ func Start(ctx context.Context, conf *bt_gitstore.BTConfig, repoURL string, incl
 	if err != nil {
 		return skerr.Wrapf(err, "Failed to create RepoImpl for %s; using gs://%s/%s.", repoURL, gcsBucket, gcsPath)
 	}
-	sklog.Infof("Building Graph for %s...", repoURL)
-	repo, err := repograph.NewWithRepoImpl(ctx, ri)
-	if err != nil {
-		return skerr.Wrapf(err, "Failed to create repo graph for %s.", repoURL)
-	}
-	repo.UpdateBranchInfo()
+	ri.graph.UpdateBranchInfo()
 
 	// Start periodic ingestion.
 	lvGitSync := metrics2.NewLiveness("last_successful_git_sync", map[string]string{"repo": repoURL})
-	cleanup.Repeat(interval, func(ctx context.Context) {
-		defer metrics2.FuncTimer().Stop()
-		// Catch any panic and log relevant information to find the root cause.
-		defer func() {
-			if err := recover(); err != nil {
-				sklog.Errorf("Panic updating %s:  %s\n%s", repoURL, err, string(debug.Stack()))
-			}
-		}()
-
-		sklog.Infof("Updating %s...", repoURL)
-		if err := repo.Update(ctx); err != nil {
-			sklog.Errorf("Error updating %s: %s", repoURL, err)
-		} else {
-			gotBranches, err := gitStore.GetBranches(ctx)
-			if err != nil {
-				sklog.Errorf("Successfully updated %s but failed to retrieve branch heads: %s", repoURL, err)
-			} else {
-				sklog.Infof("Successfully updated %s", repoURL)
-				for name, branch := range gotBranches {
-					sklog.Debugf("  %s@%s: %d, %s", path.Base(repoURL), name, branch.Index, branch.Head)
-				}
-			}
-			lvGitSync.Reset()
-		}
-	}, nil)
+	updater := &repoUpdater{
+		repoURL:   repoURL,
+		repo:      ri.graph,
+		gitStore:  gitStore,
+		lvGitSync: lvGitSync,
+	}
+	cleanup.Repeat(interval, updater.updateOnce, nil)
 	return nil
+}
+
+// repoUpdater runs periodic Graph updates for a single repo and tracks
+// consecutive failures to escalate from warning to error logging.
+type repoUpdater struct {
+	repoURL           string
+	repo              *repograph.Graph
+	gitStore          gitstore.GitStore
+	lvGitSync         metrics2.Liveness
+	consecutiveErrors int
+}
+
+// updateOnce runs a single periodic repo update cycle, recovering from panics
+// and updating liveness on success.
+func (u *repoUpdater) updateOnce(ctx context.Context) {
+	defer metrics2.FuncTimer().Stop()
+	// Catch any panic and log relevant information to find the root cause.
+	defer func() {
+		if err := recover(); err != nil {
+			sklog.Errorf("Panic updating %s:  %s\n%s", u.repoURL, err, string(debug.Stack()))
+		}
+	}()
+
+	sklog.Infof("Updating %s...", u.repoURL)
+	if err := u.repo.Update(ctx); err != nil {
+		u.consecutiveErrors++
+		if u.consecutiveErrors < consecutiveErrorsBeforeLogError {
+			sklog.Warningf("Error updating %s (%d/%d consecutive failures): %s", u.repoURL, u.consecutiveErrors, consecutiveErrorsBeforeLogError, err)
+		} else {
+			sklog.Errorf("Error updating %s (%d consecutive failures): %s", u.repoURL, u.consecutiveErrors, err)
+		}
+		return
+	}
+	u.consecutiveErrors = 0
+	gotBranches, err := u.gitStore.GetBranches(ctx)
+	if err != nil {
+		sklog.Errorf("Successfully updated %s but failed to retrieve branch heads: %s", u.repoURL, err)
+	} else {
+		sklog.Infof("Successfully updated %s", u.repoURL)
+		for name, branch := range gotBranches {
+			sklog.Debugf("  %s@%s: %d, %s", path.Base(u.repoURL), name, branch.Index, branch.Head)
+		}
+	}
+	u.lvGitSync.Reset()
+}
+
+// pendingRollback tracks when a branch was first seen pointing to a strict
+// ancestor of its previously synced head.
+type pendingRollback struct {
+	head      string
+	firstSeen time.Time
+}
+
+// staleBranchGuard suppresses branch rewinds to strict ancestors of the
+// committed head until the same ancestor head is observed consistently for
+// gracePeriod. Entries are cleared in clearNonMatching() as soon as a branch is
+// observed at a different head (recovered, moved, or deleted), so an error on a
+// later branch never restarts another branch's elapsed timer.
+type staleBranchGuard struct {
+	gracePeriod time.Duration
+	pending     map[string]*pendingRollback
+}
+
+func newStaleBranchGuard(gracePeriod time.Duration) staleBranchGuard {
+	return staleBranchGuard{
+		gracePeriod: gracePeriod,
+		pending:     map[string]*pendingRollback{},
+	}
+}
+
+// clearNonMatching removes pending rollbacks for branches whose observed head
+// no longer matches the pending ancestor head (recovered, moved, or deleted).
+func (g *staleBranchGuard) clearNonMatching(currentBranches map[string]string) {
+	for name, p := range g.pending {
+		if currentBranches[name] != p.head {
+			delete(g.pending, name)
+		}
+	}
+}
+
+// allowRollback reports whether rewinding branch from oldHead to its strict
+// ancestor newHead should be allowed. It returns false until the same ancestor
+// head has been observed consistently for gracePeriod.
+func (g *staleBranchGuard) allowRollback(ctx context.Context, branch, oldHead, newHead string) bool {
+	if g.gracePeriod <= 0 {
+		return true
+	}
+	currentTime := now.Now(ctx)
+	p := g.pending[branch]
+	if p == nil || p.head != newHead {
+		g.pending[branch] = &pendingRollback{
+			head:      newHead,
+			firstSeen: currentTime,
+		}
+		sklog.Warningf("Ignoring stale branch head for %s: %s is an ancestor of %s (will allow rewind after %s)", branch, newHead, oldHead, g.gracePeriod)
+		return false
+	}
+	elapsed := currentTime.Sub(p.firstSeen)
+	if elapsed < g.gracePeriod {
+		sklog.Debugf("Still ignoring stale branch head for %s: %s is an ancestor of %s (elapsed %s / %s)", branch, newHead, oldHead, elapsed, g.gracePeriod)
+		return false
+	}
+	sklog.Warningf("Allowing rewind of %s from %s to ancestor %s after %s", branch, oldHead, newHead, elapsed)
+	return true
+}
+
+// newGraph constructs a repograph.Graph backed by ri and binds ri.graph so
+// repoImpl.Update can inspect committed branch ancestry.
+func newGraph(ctx context.Context, ri *repoImpl) (*repograph.Graph, error) {
+	graph, err := repograph.NewWithRepoImpl(ctx, ri)
+	if err != nil {
+		return nil, err
+	}
+	ri.graph = graph
+	return graph, nil
 }
 
 // repoImpl is an implementation of repograph.RepoImpl which loads commits into
@@ -123,16 +225,18 @@ type repoImpl struct {
 	gcsPath         string
 	gitiles         *gitiles.Repo
 	gitstore        gitstore.GitStore
+	graph           *repograph.Graph
 	includeBranches []string
 	excludeBranches []string
+	staleGuard      staleBranchGuard
 	// The Publisher may be nil, in which case no pubsub messages are sent.
 	pubsub *pubsub.Publisher
 }
 
-// newRepoImpl returns a repograph.RepoImpl which uses both Gitiles and
-// GitStore.  If includeBranches is non-empty, only the specified branches are
-// synced.
-func newRepoImpl(ctx context.Context, gs gitstore.GitStore, repo *gitiles.Repo, gcsClient gcs.GCSClient, gcsPath string, p *pubsub.Publisher, includeBranches, excludeBranches []string) (repograph.RepoImpl, error) {
+// newRepoImpl returns a repoImpl which uses both Gitiles and GitStore, with its
+// owning *repograph.Graph constructed and bound in ri.graph. If includeBranches
+// is non-empty, only the specified branches are synced.
+func newRepoImpl(ctx context.Context, gs gitstore.GitStore, repo *gitiles.Repo, gcsClient gcs.GCSClient, gcsPath string, p *pubsub.Publisher, includeBranches, excludeBranches []string) (*repoImpl, error) {
 	indexCommits, err := gs.RangeByTime(ctx, vcsinfo.MinTime, vcsinfo.MaxTime, gitstore.ALL_BRANCHES)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed loading IndexCommits from GitStore.")
@@ -167,7 +271,7 @@ func newRepoImpl(ctx context.Context, gs gitstore.GitStore, repo *gitiles.Repo, 
 	for _, b := range branches {
 		sklog.Infof("  branch %s @ %s", b.Name, b.Head)
 	}
-	return &repoImpl{
+	ri := &repoImpl{
 		MemCacheRepoImpl: repograph.NewMemCacheRepoImpl(commitsMap, branches),
 		gcsClient:        gcsClient,
 		gcsPath:          gcsPath,
@@ -176,7 +280,13 @@ func newRepoImpl(ctx context.Context, gs gitstore.GitStore, repo *gitiles.Repo, 
 		pubsub:           p,
 		includeBranches:  includeBranches,
 		excludeBranches:  excludeBranches,
-	}, nil
+		staleGuard:       newStaleBranchGuard(staleBranchRollbackGracePeriod),
+	}
+	sklog.Infof("Building Graph for %s...", repo.URL())
+	if _, err := newGraph(ctx, ri); err != nil {
+		return nil, skerr.Wrapf(err, "Failed to create repo graph for %s.", repo.URL())
+	}
+	return ri, nil
 }
 
 type commitBatch struct {
@@ -496,6 +606,22 @@ func (r *repoImpl) addCommitsToCacheFn() func(context.Context, *commitBatch) err
 	}
 }
 
+// isStrictAncestorOfCommitted reports whether newHead is a strict ancestor of
+// branch's committed head in r.graph, returning that committed head hash.
+// Checking r.graph rather than r.BranchList keeps the guard active when
+// r.BranchList is ahead of r.graph after a failed UpdateCallback.
+func (r *repoImpl) isStrictAncestorOfCommitted(branch, newHead string) (bool, string) {
+	committed := r.graph.Get(branch)
+	if committed == nil {
+		return false, ""
+	}
+	newCommit := r.graph.Get(newHead)
+	if newCommit == nil || newCommit == committed {
+		return false, ""
+	}
+	return committed.HasAncestor(newCommit.Hash), committed.Hash
+}
+
 // See documentation for RepoImpl interface.
 func (r *repoImpl) Update(ctx context.Context) error {
 	sklog.Infof("repoImpl.Update for %s", r.gitiles.URL())
@@ -530,11 +656,24 @@ func (r *repoImpl) Update(ctx context.Context) error {
 
 	// Download any new commits and add them to the local cache.
 	sklog.Infof("Processing new commits for %s.", r.gitiles.URL())
-	for _, branch := range branches {
+	r.staleGuard.clearNonMatching(newBranches)
+	for i, branch := range branches {
 		logExpr := branch.Head
 		if oldBranch, ok := oldBranches[branch.Name]; ok {
 			// If there's nothing new, skip this branch.
 			if branch.Head == oldBranch.Head {
+				continue
+			}
+			// If the branch head has moved backward in time, this is usually
+			// due to replication delay between repo frontends, so wait for the
+			// grace period to pass before rewinding and orphaning the
+			// descendant commits.
+			isAnc, committedHead := r.isStrictAncestorOfCommitted(branch.Name, branch.Head)
+			if isAnc && !r.staleGuard.allowRollback(ctx, branch.Name, committedHead, branch.Head) {
+				branches[i] = &git.Branch{
+					Name: oldBranch.Name,
+					Head: oldBranch.Head,
+				}
 				continue
 			}
 			// Only load back to the previous branch head.
@@ -546,8 +685,11 @@ func (r *repoImpl) Update(ctx context.Context) error {
 				// If history was changed, the old branch head
 				// may not be present on the server. Try again
 				// as if the branch is new.
-				sklog.Errorf("Failed loading commits for %s (%q); trying %s: %s", branch.Name, logExpr, branch.Head, err)
-				err = r.loadCommitsFromGitiles(ctx, branch.Name, branch.Head, commitsCh)
+				sklog.Warningf("Failed loading commits for %s (%q); trying %s: %s", branch.Name, logExpr, branch.Head, err)
+				if err = r.loadCommitsFromGitiles(ctx, branch.Name, branch.Head, commitsCh); err != nil {
+					return skerr.Wrapf(err, "Fallback failed loading commits for %s (%s); original expr %q", branch.Name, branch.Head, logExpr)
+				}
+				return nil
 			}
 			if err != nil {
 				return skerr.Wrapf(err, "Failed loading commits for %s (%s); %q", branch.Name, branch.Head, logExpr)

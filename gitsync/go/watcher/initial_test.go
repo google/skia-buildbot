@@ -159,15 +159,15 @@ func setupTestInitial(t *testing.T) (context.Context, *git_testutils.GitBuilder,
 
 	test := func(expectBranches, expectCommits int) {
 		// Clear the cache between every attempt.
-		ri.(*repoImpl).MemCacheRepoImpl = repograph.NewMemCacheRepoImpl(nil, nil)
+		ri.MemCacheRepoImpl = repograph.NewMemCacheRepoImpl(nil, nil)
 		mockRepo.MockBranches(ctx)
-		require.NoError(t, ri.(*repoImpl).initialIngestion(ctx))
-		require.Equal(t, expectBranches, len(ri.(*repoImpl).BranchList))
-		require.Equal(t, expectCommits, len(ri.(*repoImpl).Commits))
+		require.NoError(t, ri.initialIngestion(ctx))
+		require.Equal(t, expectBranches, len(ri.BranchList))
+		require.Equal(t, expectCommits, len(ri.Commits))
 		require.True(t, mockRepo.Empty())
 	}
 
-	return ctx, g, mockRepo, ri.(*repoImpl), commit, test, g.Cleanup
+	return ctx, g, mockRepo, ri, commit, test, g.Cleanup
 }
 
 func TestInitialIngestion(t *testing.T) {
