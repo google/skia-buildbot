@@ -56,7 +56,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/luci/swarming/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/luci/swarming/${platform}",
-		Version: "git_revision:3f3b387a2197286c1a12f74ac328a2af4e62e886",
+		Version: "git_revision:8662e8091abf82c148fe93c111ad73acaf125892",
 	},
 	"infra/tools/luci/vpython3/${platform}": {
 		Path:    ".",
