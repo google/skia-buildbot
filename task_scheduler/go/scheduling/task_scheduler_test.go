@@ -1805,8 +1805,18 @@ func makeSwarmingBot(id string, dims []string) *types.Machine {
 
 func TestGetCandidatesToSchedule(t *testing.T) {
 	ctx := context.Background()
+	schedule := func(bots []*types.Machine, candidates []*TaskCandidate) []*TaskCandidate {
+		noDiag := getCandidatesToSchedule(ctx, bots, candidates, false)
+		for _, c := range candidates {
+			require.Nil(t, c.Diagnostics)
+		}
+		withDiag := getCandidatesToSchedule(ctx, bots, candidates, true)
+		assertdeep.Equal(t, withDiag, noDiag)
+		return withDiag
+	}
+
 	// Empty lists.
-	rv := getCandidatesToSchedule(ctx, []*types.Machine{}, []*TaskCandidate{})
+	rv := schedule([]*types.Machine{}, []*TaskCandidate{})
 	require.Empty(t, rv)
 
 	// checkDiags takes a list of bots with the same dimensions and a list of
@@ -1844,29 +1854,29 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	}
 
 	t1 := makeTaskCandidate("task1", []string{"k:v"})
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{}, []*TaskCandidate{t1})
+	rv = schedule([]*types.Machine{}, []*TaskCandidate{t1})
 	require.Empty(t, rv)
 	checkDiags([]*types.Machine{}, []*TaskCandidate{t1})
 
 	b1 := makeSwarmingBot("bot1", []string{"k:v"})
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{})
 	require.Empty(t, rv)
 
 	// Single match.
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{t1})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{t1})
 	assertdeep.Equal(t, []*TaskCandidate{t1}, rv)
 	checkDiags([]*types.Machine{b1}, []*TaskCandidate{t1})
 
 	// No match.
 	t1.TaskSpec.Dimensions[0] = "k:v2"
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{t1})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{t1})
 	require.Empty(t, rv)
 	checkDiags([]*types.Machine{}, []*TaskCandidate{t1})
 
 	// Add a task candidate to match b1.
 	t1 = makeTaskCandidate("task1", []string{"k:v2"})
 	t2 := makeTaskCandidate("task2", []string{"k:v"})
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{t1, t2})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{t1, t2})
 	assertdeep.Equal(t, []*TaskCandidate{t2}, rv)
 	checkDiags([]*types.Machine{}, []*TaskCandidate{t1})
 	checkDiags([]*types.Machine{b1}, []*TaskCandidate{t2})
@@ -1874,7 +1884,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	// Switch the task order.
 	t1 = makeTaskCandidate("task1", []string{"k:v2"})
 	t2 = makeTaskCandidate("task2", []string{"k:v"})
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{t2, t1})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{t2, t1})
 	assertdeep.Equal(t, []*TaskCandidate{t2}, rv)
 	checkDiags([]*types.Machine{}, []*TaskCandidate{t1})
 	checkDiags([]*types.Machine{b1}, []*TaskCandidate{t2})
@@ -1882,10 +1892,10 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	// Make both tasks match the bot, ensure that we pick the first one.
 	t1 = makeTaskCandidate("task1", []string{"k:v"})
 	t2 = makeTaskCandidate("task2", []string{"k:v"})
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{t1, t2})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{t1, t2})
 	assertdeep.Equal(t, []*TaskCandidate{t1}, rv)
 	checkDiags([]*types.Machine{b1}, []*TaskCandidate{t1, t2})
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{t2, t1})
+	rv = schedule([]*types.Machine{b1}, []*TaskCandidate{t2, t1})
 	assertdeep.Equal(t, []*TaskCandidate{t2}, rv)
 	checkDiags([]*types.Machine{b1}, []*TaskCandidate{t2, t1})
 
@@ -1901,7 +1911,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	// is first in sorted order. The second task does not get scheduled
 	// because there is no bot available which can run it.
 	// TODO(borenet): Use a more optimal solution to avoid this case.
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1, b2}, []*TaskCandidate{t1, t2})
+	rv = schedule([]*types.Machine{b1, b2}, []*TaskCandidate{t1, t2})
 	assertdeep.Equal(t, []*TaskCandidate{t1}, rv)
 	// Can't use checkDiags for these cases.
 	require.Equal(t, []string{b1.ID, b2.ID}, t1.Diagnostics.Scheduling.MatchingBots)
@@ -1917,7 +1927,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 
 	t1 = makeTaskCandidate("task1", []string{"k:v"})
 	t2 = makeTaskCandidate("task2", dims)
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b2, b1}, []*TaskCandidate{t1, t2})
+	rv = schedule([]*types.Machine{b2, b1}, []*TaskCandidate{t1, t2})
 	assertdeep.Equal(t, []*TaskCandidate{t1}, rv)
 	require.Equal(t, []string{b1.ID, b2.ID}, t1.Diagnostics.Scheduling.MatchingBots)
 	require.Equal(t, 0, t1.Diagnostics.Scheduling.NumHigherScoreSimilarCandidates)
@@ -1934,7 +1944,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	// priority. Both tasks get scheduled.
 	t1 = makeTaskCandidate("task1", []string{"k:v"})
 	t2 = makeTaskCandidate("task2", dims)
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1, b2}, []*TaskCandidate{t2, t1})
+	rv = schedule([]*types.Machine{b1, b2}, []*TaskCandidate{t2, t1})
 	assertdeep.Equal(t, []*TaskCandidate{t2, t1}, rv)
 	require.Equal(t, []string{b1.ID, b2.ID}, t1.Diagnostics.Scheduling.MatchingBots)
 	require.Equal(t, 1, t1.Diagnostics.Scheduling.NumHigherScoreSimilarCandidates)
@@ -1949,7 +1959,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 
 	t1 = makeTaskCandidate("task1", []string{"k:v"})
 	t2 = makeTaskCandidate("task2", dims)
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b2, b1}, []*TaskCandidate{t2, t1})
+	rv = schedule([]*types.Machine{b2, b1}, []*TaskCandidate{t2, t1})
 	assertdeep.Equal(t, []*TaskCandidate{t2, t1}, rv)
 	require.Equal(t, []string{b1.ID, b2.ID}, t1.Diagnostics.Scheduling.MatchingBots)
 	require.Equal(t, 1, t1.Diagnostics.Scheduling.NumHigherScoreSimilarCandidates)
@@ -1968,7 +1978,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	t1 = makeTaskCandidate("task1", dims)
 	t2 = makeTaskCandidate("task2", dims)
 	t3 := makeTaskCandidate("task3", dims)
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1, b2, b3}, []*TaskCandidate{t1, t2})
+	rv = schedule([]*types.Machine{b1, b2, b3}, []*TaskCandidate{t1, t2})
 	assertdeep.Equal(t, []*TaskCandidate{t1, t2}, rv)
 	checkDiags([]*types.Machine{b1, b2, b3}, []*TaskCandidate{t1, t2})
 
@@ -1976,7 +1986,7 @@ func TestGetCandidatesToSchedule(t *testing.T) {
 	t1 = makeTaskCandidate("task1", dims)
 	t2 = makeTaskCandidate("task2", dims)
 	t3 = makeTaskCandidate("task3", dims)
-	rv = getCandidatesToSchedule(ctx, []*types.Machine{b1, b2}, []*TaskCandidate{t1, t2, t3})
+	rv = schedule([]*types.Machine{b1, b2}, []*TaskCandidate{t1, t2, t3})
 	assertdeep.Equal(t, []*TaskCandidate{t1, t2}, rv)
 	checkDiags([]*types.Machine{b1, b2}, []*TaskCandidate{t1, t2, t3})
 }
@@ -1998,10 +2008,14 @@ func mockBots(t sktest.TestingT, swarmingClient *swarming_testutils.TestClient, 
 	for _, bot := range bots {
 		dims, err := swarming.ParseDimensions(bot.Dimensions)
 		require.NoError(t, err)
+		lastSeen := bot.LastSeen
+		if lastSeen.IsZero() {
+			lastSeen = time.Now().UTC()
+		}
 		swarmBots = append(swarmBots, &apipb.BotInfo{
 			BotId:      bot.ID,
 			Dimensions: swarmingv2.StringMapToBotDimensions(dims),
-			LastSeenTs: timestamppb.New(time.Now().UTC()),
+			LastSeenTs: timestamppb.New(lastSeen),
 		})
 	}
 	swarmingClient.MockBots(swarmBots)
@@ -3579,8 +3593,14 @@ func TestTriggerTaskFailed(t *testing.T) {
 			"sk_name:faketask",
 		}
 	}
+	// Advance past GCS_DIAGNOSTICS_WRITE_INTERVAL since setup already ran MainLoop.
+	diagTime := now.Now(ctx).Add(GCS_DIAGNOSTICS_WRITE_INTERVAL)
+	bot1.LastSeen = diagTime
+	bot2.LastSeen = diagTime
+	bot3.LastSeen = diagTime
 	mockBots(t, swarmingClient, bot1, bot2, bot3)
 	swarmingClient.MockTriggerTaskFailure(makeTags(commits[4]))
+	ctx = now.TimeTravelingContext(ctx, diagTime)
 	err := s.MainLoop(ctx)
 	s.testWaitGroup.Wait()
 	require.NotNil(t, err)
@@ -4439,4 +4459,97 @@ func TestGetFreeMachines_LastSeenFilter(t *testing.T) {
 
 	require.Len(t, free, 1)
 	require.Equal(t, "bot-healthy", free[0].ID)
+}
+
+func TestGetCandidatesToSchedule_NoDiagnostics_EdgeCases(t *testing.T) {
+	ctx := context.Background()
+	cZero := makeTaskCandidate("zero", []string{"k:v"})
+	cZero.Score = 0
+	cPos := makeTaskCandidate("pos", []string{"k:v"})
+	cExtra := makeTaskCandidate("extra", []string{"k:v"})
+	cNoMatch := makeTaskCandidate("nomatch", []string{"k:other"})
+	b1 := makeSwarmingBot("bot1", []string{"k:v"})
+	b2 := makeSwarmingBot("bot2", []string{"k:v", "extra:1"})
+
+	require.Empty(t, getCandidatesToSchedule(ctx, nil, []*TaskCandidate{cPos}, false))
+	require.Nil(t, cPos.Diagnostics)
+
+	require.Empty(t, getCandidatesToSchedule(ctx, []*types.Machine{b1}, nil, false))
+
+	rv := getCandidatesToSchedule(ctx, []*types.Machine{b1}, []*TaskCandidate{cZero, cPos, cExtra}, false)
+	assertdeep.Equal(t, []*TaskCandidate{cPos}, rv)
+	require.Nil(t, cZero.Diagnostics)
+	require.Nil(t, cPos.Diagnostics)
+	require.Nil(t, cExtra.Diagnostics)
+
+	// Overlapping bots: verify deterministic lexicographic selection matches recordDiagnostics=true.
+	cWide := makeTaskCandidate("wide", []string{"k:v"})
+	cNarrow := makeTaskCandidate("narrow", []string{"k:v", "extra:1"})
+	rvNoDiag := getCandidatesToSchedule(ctx, []*types.Machine{b2, b1}, []*TaskCandidate{cNoMatch, cWide, cNarrow}, false)
+	for _, c := range []*TaskCandidate{cNoMatch, cWide, cNarrow} {
+		require.Nil(t, c.Diagnostics)
+	}
+	rvDiag := getCandidatesToSchedule(ctx, []*types.Machine{b2, b1}, []*TaskCandidate{cNoMatch, cWide, cNarrow}, true)
+	assertdeep.Equal(t, rvDiag, rvNoDiag)
+}
+
+func TestMainLoop_ThrottlesDiagnosticsWrites(t *testing.T) {
+	baseCtx, _, _, swarmingClient, s, _, _, cleanup := setup(t)
+	defer cleanup()
+
+	countDiagFiles := func() int {
+		count := 0
+		require.NoError(t, s.diagClient.AllFilesInDirectory(baseCtx, path.Join(s.diagInstance, GCS_MAIN_LOOP_DIAGNOSTICS_DIR), func(item *storage.ObjectAttrs) error {
+			count++
+			return nil
+		}))
+		return count
+	}
+
+	unmatchedBot := makeBot("bot-unmatched", map[string]string{"pool": "Skia"})
+	linuxBot := makeBot("bot-linux", linuxTaskDims)
+
+	t0 := time.Now().UTC()
+	ctx := now.TimeTravelingContext(baseCtx, t0)
+
+	// First tick writes diagnostics and records scheduling diagnostics on queued candidates.
+	unmatchedBot.LastSeen = t0
+	mockBots(t, swarmingClient, unmatchedBot)
+	runMainLoop(t, s, ctx)
+	require.Equal(t, 1, countDiagFiles())
+	require.Len(t, s.queue, 2)
+	require.NotNil(t, s.queue[0].Diagnostics.Scheduling)
+
+	// Subsequent tick within GCS_DIAGNOSTICS_WRITE_INTERVAL skips GCS write and scheduling
+	// diagnostics while still matching, triggering a task, and scanning remaining candidates
+	// (unmatchedBot stays free so the early-exit optimization does not skip scanning).
+	tSkip := t0.Add(GCS_DIAGNOSTICS_WRITE_INTERVAL - time.Second)
+	unmatchedBot.LastSeen = tSkip
+	linuxBot.LastSeen = tSkip
+	mockBots(t, swarmingClient, unmatchedBot, linuxBot)
+	ctx.SetTime(tSkip)
+	runMainLoop(t, s, ctx)
+	require.Equal(t, 1, countDiagFiles())
+	require.Len(t, s.queue, 1)
+	require.Nil(t, s.queue[0].Diagnostics.Scheduling)
+
+	// Tick at GCS_DIAGNOSTICS_WRITE_INTERVAL writes a second diagnostic file.
+	t1 := t0.Add(GCS_DIAGNOSTICS_WRITE_INTERVAL)
+	unmatchedBot.LastSeen = t1
+	mockBots(t, swarmingClient, unmatchedBot)
+	ctx.SetTime(t1)
+	runMainLoop(t, s, ctx)
+	require.Equal(t, 2, countDiagFiles())
+	require.Len(t, s.queue, 1)
+	require.NotNil(t, s.queue[0].Diagnostics.Scheduling)
+
+	// When diagClient is nil, MainLoop runs without writing or recording scheduling diagnostics.
+	s.diagClient = nil
+	t2 := t1.Add(GCS_DIAGNOSTICS_WRITE_INTERVAL)
+	unmatchedBot.LastSeen = t2
+	mockBots(t, swarmingClient, unmatchedBot)
+	ctx.SetTime(t2)
+	runMainLoop(t, s, ctx)
+	require.Len(t, s.queue, 1)
+	require.Nil(t, s.queue[0].Diagnostics.Scheduling)
 }

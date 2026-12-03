@@ -323,11 +323,12 @@ type taskCandidateDiagnostics struct {
 	// Scoring contains intermediate results in the calculation of Score. Always set unless Filtering
 	// is set.
 	Scoring *taskCandidateScoringDiagnostics `json:"scoring,omitempty"`
-	// Scheduling contains details about selecting candidates from the queue. Always set unless
-	// Filtering is set.
+	// Scheduling contains details about selecting candidates from the queue. Set only when
+	// scheduling diagnostics are recorded (i.e. on ticks that write MainLoop diagnostics to GCS),
+	// unless Filtering is set.
 	Scheduling *taskCandidateSchedulingDiagnostics `json:"scheduling,omitempty"`
 	// Triggering contains detailed results of triggering tasks. Set only if this candidate was
-	// selected to be triggered (Scheduling.Selected is true).
+	// selected to be triggered.
 	Triggering *taskCandidateTriggeringDiagnostics `json:"triggering,omitempty"`
 }
 

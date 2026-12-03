@@ -82,8 +82,9 @@ const (
 	// split by the new task).
 	SCHEDULING_LIMIT_PER_TASK_SPEC = firestore.MAX_TRANSACTION_DOCS / 2
 
-	GCS_MAIN_LOOP_DIAGNOSTICS_DIR = "MainLoop"
-	GCS_DIAGNOSTICS_WRITE_TIMEOUT = 60 * time.Second
+	GCS_MAIN_LOOP_DIAGNOSTICS_DIR  = "MainLoop"
+	GCS_DIAGNOSTICS_WRITE_TIMEOUT  = 60 * time.Second
+	GCS_DIAGNOSTICS_WRITE_INTERVAL = 5 * time.Minute
 )
 
 var (
@@ -98,6 +99,7 @@ type TaskScheduler struct {
 	db                  db.DB
 	diagClient          gcs.GCSClient
 	diagInstance        string
+	lastDiagWrite       time.Time
 	rbeCas              cas.CAS
 	rbeCasInstance      string
 	jCache              cache.JobCache
@@ -490,6 +492,10 @@ type taskSchedulerMainLoopDiagnostics struct {
 	Error      string           `json:"error,omitempty"`
 	Candidates []*TaskCandidate `json:"candidates"`
 	FreeBots   []*types.Machine `json:"freeBots"`
+}
+
+func (s *TaskScheduler) shouldWriteDiagnostics(t time.Time) bool {
+	return s.diagClient != nil && (s.lastDiagWrite.IsZero() || t.Sub(s.lastDiagWrite) >= GCS_DIAGNOSTICS_WRITE_INTERVAL)
 }
 
 // writeMainLoopDiagnosticsToGCS writes JSON containing allCandidates and
@@ -1038,7 +1044,7 @@ func (s *TaskScheduler) regenerateTaskQueue(ctx context.Context) ([]*TaskCandida
 // getCandidatesToSchedule matches the list of free Swarming bots to task
 // candidates in the queue and returns the candidates which should be run.
 // Assumes that the tasks are sorted in decreasing order by score.
-func getCandidatesToSchedule(ctx context.Context, bots []*types.Machine, tasks []*TaskCandidate) []*TaskCandidate {
+func getCandidatesToSchedule(ctx context.Context, bots []*types.Machine, tasks []*TaskCandidate, recordDiagnostics bool) []*TaskCandidate {
 	ctx, span := trace.StartSpan(ctx, "getCandidatesToSchedule")
 	defer span.End()
 
@@ -1057,7 +1063,10 @@ func getCandidatesToSchedule(ctx context.Context, bots []*types.Machine, tasks [
 	// Map BotId to the candidates that could have used that bot. In the
 	// case that no bots are available for a candidate, map concatenated
 	// dimensions to candidates.
-	botToCandidates := map[string][]*TaskCandidate{}
+	var botToCandidates map[string][]*TaskCandidate
+	if recordDiagnostics {
+		botToCandidates = map[string][]*TaskCandidate{}
+	}
 
 	// Match bots to tasks.
 	// TODO(borenet): Some tasks require a more specialized bot. We should
@@ -1066,20 +1075,34 @@ func getCandidatesToSchedule(ctx context.Context, bots []*types.Machine, tasks [
 	rv := make([]*TaskCandidate, 0, len(bots))
 	countByTaskSpec := make(map[string]int, len(bots))
 	for _, c := range tasks {
-		diag := &taskCandidateSchedulingDiagnostics{}
-		c.GetDiagnostics().Scheduling = diag
+		if !recordDiagnostics && len(usedBots) == len(bots) {
+			break
+		}
+		var diag *taskCandidateSchedulingDiagnostics
+		if recordDiagnostics {
+			diag = &taskCandidateSchedulingDiagnostics{}
+			c.GetDiagnostics().Scheduling = diag
+		}
 		// Don't exceed SCHEDULING_LIMIT_PER_TASK_SPEC.
 		if countByTaskSpec[c.Name] == SCHEDULING_LIMIT_PER_TASK_SPEC {
 			sklog.Warningf("Too many tasks to schedule for %s; not scheduling more than %d", c.Name, SCHEDULING_LIMIT_PER_TASK_SPEC)
-			diag.OverSchedulingLimitPerTaskSpec = true
+			if diag != nil {
+				diag.OverSchedulingLimitPerTaskSpec = true
+			}
 			continue
 		}
 		// TODO(borenet): Make this threshold configurable.
 		if c.Score <= 0.0 {
 			// This normally shouldn't happen, but it can happen if there is both a
 			// forced task and an unused retry for the same repo state.
-			sklog.Debugf("candidate %s @ %s has a score of %2f; skipping (%d commits). %+v", c.Name, c.Revision, c.Score, len(c.Commits), c.Diagnostics.Scoring)
-			diag.ScoreBelowThreshold = true
+			var scoringDiag *taskCandidateScoringDiagnostics
+			if c.Diagnostics != nil {
+				scoringDiag = c.Diagnostics.Scoring
+			}
+			sklog.Debugf("candidate %s @ %s has a score of %2f; skipping (%d commits). %+v", c.Name, c.Revision, c.Score, len(c.Commits), scoringDiag)
+			if diag != nil {
+				diag.ScoreBelowThreshold = true
+			}
 			continue
 		}
 
@@ -1093,50 +1116,56 @@ func getCandidatesToSchedule(ctx context.Context, bots []*types.Machine, tasks [
 			}
 		}
 
-		// Set of candidates that could have used the same bots.
-		similarCandidates := map[*TaskCandidate]struct{}{}
-		var lowestScoreSimilarCandidate *TaskCandidate
-		addCandidates := func(key string) {
-			candidates := botToCandidates[key]
-			for _, candidate := range candidates {
-				similarCandidates[candidate] = struct{}{}
-			}
-			if len(candidates) > 0 {
-				lastCandidate := candidates[len(candidates)-1]
-				if lowestScoreSimilarCandidate == nil || lowestScoreSimilarCandidate.Score > lastCandidate.Score {
-					lowestScoreSimilarCandidate = lastCandidate
-				}
-			}
-			botToCandidates[key] = append(candidates, c)
-		}
-
 		// Choose a particular bot to mark as used. Sort by ID so that the choice is deterministic.
 		var chosenBot string
-		if len(matches) > 0 {
-			diag.MatchingBots = matches.Keys()
-			sort.Strings(diag.MatchingBots)
-			for botId := range matches {
-				if (chosenBot == "" || botId < chosenBot) && !usedBots[botId] {
-					chosenBot = botId
-				}
-				addCandidates(botId)
+		for botId := range matches {
+			if (chosenBot == "" || botId < chosenBot) && !usedBots[botId] {
+				chosenBot = botId
 			}
-		} else {
-			diag.NoBotsAvailable = true
-			diag.MatchingBots = nil
-			// Use sorted concatenated dimensions instead of botId as the key.
-			dims := util.CopyStringSlice(c.TaskSpec.Dimensions)
-			sort.Strings(dims)
-			addCandidates(strings.Join(dims, ","))
 		}
-		diag.NumHigherScoreSimilarCandidates = len(similarCandidates)
-		if lowestScoreSimilarCandidate != nil {
-			diag.LastSimilarCandidate = &lowestScoreSimilarCandidate.TaskKey
+
+		if recordDiagnostics {
+			// Set of candidates that could have used the same bots.
+			similarCandidates := map[*TaskCandidate]struct{}{}
+			var lowestScoreSimilarCandidate *TaskCandidate
+			addCandidates := func(key string) {
+				candidates := botToCandidates[key]
+				for _, candidate := range candidates {
+					similarCandidates[candidate] = struct{}{}
+				}
+				if len(candidates) > 0 {
+					lastCandidate := candidates[len(candidates)-1]
+					if lowestScoreSimilarCandidate == nil || lowestScoreSimilarCandidate.Score > lastCandidate.Score {
+						lowestScoreSimilarCandidate = lastCandidate
+					}
+				}
+				botToCandidates[key] = append(candidates, c)
+			}
+			if len(matches) > 0 {
+				diag.MatchingBots = matches.Keys()
+				sort.Strings(diag.MatchingBots)
+				for botId := range matches {
+					addCandidates(botId)
+				}
+			} else {
+				diag.NoBotsAvailable = true
+				diag.MatchingBots = nil
+				// Use sorted concatenated dimensions instead of botId as the key.
+				dims := util.CopyStringSlice(c.TaskSpec.Dimensions)
+				sort.Strings(dims)
+				addCandidates(strings.Join(dims, ","))
+			}
+			diag.NumHigherScoreSimilarCandidates = len(similarCandidates)
+			if lowestScoreSimilarCandidate != nil {
+				diag.LastSimilarCandidate = &lowestScoreSimilarCandidate.TaskKey
+			}
 		}
 
 		if chosenBot != "" {
 			// We're going to run this task.
-			diag.Selected = true
+			if diag != nil {
+				diag.Selected = true
+			}
 			usedBots[chosenBot] = true
 
 			// Add the task to the scheduling list.
@@ -1271,12 +1300,12 @@ func (s *TaskScheduler) triggerTasks(ctx context.Context, candidates []*TaskCand
 
 // scheduleTasks queries for free Swarming bots and triggers tasks according
 // to relative priorities in the queue.
-func (s *TaskScheduler) scheduleTasks(ctx context.Context, bots []*types.Machine, queue []*TaskCandidate) error {
+func (s *TaskScheduler) scheduleTasks(ctx context.Context, bots []*types.Machine, queue []*TaskCandidate, recordDiagnostics bool) error {
 	ctx, span := trace.StartSpan(ctx, "scheduleTasks")
 	defer span.End()
 
 	// Match free bots with tasks.
-	candidates := getCandidatesToSchedule(ctx, bots, queue)
+	candidates := getCandidatesToSchedule(ctx, bots, queue, recordDiagnostics)
 
 	// Merge CAS inputs for the tasks.
 	merged, mergeErr := s.mergeCASInputs(ctx, candidates)
@@ -1397,6 +1426,7 @@ func (s *TaskScheduler) MainLoop(ctx context.Context) error {
 
 	sklog.Infof("Task Scheduler MainLoop starting...")
 	diagStart := now.Now(ctx)
+	writeDiag := s.shouldWriteDiagnostics(diagStart)
 
 	// Load the free machines from all task executors.
 	var freeMachines []*types.Machine
@@ -1442,22 +1472,28 @@ func (s *TaskScheduler) MainLoop(ctx context.Context) error {
 	if err != nil {
 		return skerr.Wrapf(err, "Failed to regenerate task queue")
 	}
+	if !writeDiag {
+		// Release filtered candidates for GC while scheduling; the diagnostics goroutine closure captures allCandidates.
+		allCandidates = nil
+	}
 
 	if getFreeMachinesErr := getFreeMachinesGroup.Wait(); getFreeMachinesErr != nil {
 		return skerr.Wrapf(getFreeMachinesErr, "Failed to retrieve free machines")
 	}
 
 	sklog.Infof("Task Scheduler scheduling tasks...")
-	err = s.scheduleTasks(ctx, freeMachines, queue)
+	err = s.scheduleTasks(ctx, freeMachines, queue, writeDiag)
 
 	// An error from scheduleTasks can indicate a partial error; write diagnostics
 	// in either case.
-	if s.diagClient != nil {
+	if writeDiag {
+		s.lastDiagWrite = diagStart
 		diagEnd := now.Now(ctx)
+		scheduleErr := err
 		s.testWaitGroup.Add(1)
 		go func() {
 			defer s.testWaitGroup.Done()
-			util.LogErr(writeMainLoopDiagnosticsToGCS(ctx, diagStart, diagEnd, s.diagClient, s.diagInstance, allCandidates, freeMachines, err))
+			util.LogErr(writeMainLoopDiagnosticsToGCS(ctx, diagStart, diagEnd, s.diagClient, s.diagInstance, allCandidates, freeMachines, scheduleErr))
 		}()
 	}
 
