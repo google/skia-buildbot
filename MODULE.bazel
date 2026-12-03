@@ -477,7 +477,7 @@ use_repo(oci, "empty_container")
 # Pulls the gcr.io/skia-public/basealpine container, needed by the skia_app_container macro.
 oci.pull(
     name = "basealpine",
-    digest = "sha256:2b2f6bffd7c097903e46585f47365706e479a5ddca84c6811dea31586ef08f06",
+    digest = "sha256:25106ac2b15fa9bdb39904c721c6d572e123733516f0da0dd268c4834a114ea6",
     image = "gcr.io/skia-public/basealpine",
 )
 use_repo(oci, "basealpine")
