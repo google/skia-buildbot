@@ -756,12 +756,70 @@ func TestUpdateFromGitHubPullRequest(t *testing.T) {
 	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
 	assertdeep.Equal(t, expect, a)
 
-	// Dry run failed.
+	// Merged dry-run PR finishes as success immediately even before 15 mins.
+	pr.State = &github.CLOSED_STATE
+	pr.Merged = boolPtr(true)
+	expect.Closed = true
+	expect.Committed = true
+	expect.DryRunFinished = true
+	expect.DryRunSuccess = true
+	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_SUCCESS
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	pr.State = stringPtr("")
+	pr.Merged = boolPtr(false)
+	expect.Closed = false
+	expect.Committed = false
+
+	// Closed, unmerged dry-run PR fails immediately even before 15 mins
+	// (whether checks are pending or green).
+	pr.State = &github.CLOSED_STATE
+	expect.Closed = true
+	expect.DryRunFinished = true
+	expect.DryRunSuccess = false
+	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_FAILURE
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	expect.TryResults[0].Result = autoroll.TRYBOT_RESULT_SUCCESS
+	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_COMPLETED
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	expect.TryResults[0].Result = ""
+	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_SCHEDULED
+	pr.State = stringPtr("")
+	expect.Closed = false
+
+	// Dry run fails immediately if PR has merge conflicts (dirty), even before
+	// 15 mins and even with pending or empty try results.
+	pr.MergeableState = stringPtr(github.MERGEABLE_STATE_DIRTY)
+	expect.DryRunFinished = true
+	expect.DryRunSuccess = false
+	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_FAILURE
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+
+	savedTryResults := expect.TryResults
+	expect.TryResults = nil
+	a.TryResults = nil
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	expect.TryResults = savedTryResults
+	a.TryResults = savedTryResults
+
+	// Dry run with dirty mergeable state fails even if PR is > 15 mins old and
+	// previously-run trybots succeeded.
 	before16Mins := now.Add(-16 * time.Minute)
 	pr.CreatedAt = &before16Mins
 	pr.UpdatedAt = &before16Mins
 	expect.Created = before16Mins
 	expect.Modified = before16Mins
+	expect.TryResults[0].Result = autoroll.TRYBOT_RESULT_SUCCESS
+	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_COMPLETED
+	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
+	assertdeep.Equal(t, expect, a)
+	pr.MergeableState = stringPtr(github.MERGEABLE_STATE_CLEAN)
+
+	// Dry run failed.
 	expect.DryRunFinished = true
 	expect.DryRunSuccess = false
 	expect.Result = autoroll.ROLL_RESULT_DRY_RUN_FAILURE
@@ -810,7 +868,7 @@ func TestUpdateFromGitHubPullRequest(t *testing.T) {
 	expect.TryResults[0].Status = autoroll.TRYBOT_STATUS_COMPLETED
 	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))
 	assertdeep.Equal(t, expect, a)
-	savedTryResults := expect.TryResults
+	savedTryResults = expect.TryResults
 	expect.TryResults = nil
 	a.TryResults = nil
 	require.NoError(t, updateIssueFromGitHubPullRequest(a, pr, commits))

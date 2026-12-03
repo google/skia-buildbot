@@ -36,6 +36,7 @@ import (
 	"go.skia.org/infra/go/chatbot"
 	"go.skia.org/infra/go/cleanup"
 	"go.skia.org/infra/go/comment"
+	"go.skia.org/infra/go/deepequal"
 	"go.skia.org/infra/go/email"
 	"go.skia.org/infra/go/gcs"
 	"go.skia.org/infra/go/gerrit"
@@ -1176,6 +1177,7 @@ func (r *AutoRoller) handleManualRolls(ctx context.Context) error {
 		if err != nil {
 			return skerr.Wrapf(err, "Failed to retrieve manual roll %s: %s", req.Id, err)
 		}
+		orig := req.Copy()
 		req.Status = manual.STATUS_STARTED
 		req.Url = roll.IssueURL()
 
@@ -1196,8 +1198,10 @@ func (r *AutoRoller) handleManualRolls(ctx context.Context) error {
 				req.Result = manual.RESULT_FAILURE
 			}
 		}
-		if err := r.manualRollDB.Put(req); err != nil {
-			return skerr.Wrapf(err, "Failed to update manual roll request")
+		if !deepequal.DeepEqual(orig, req) {
+			if err := r.manualRollDB.Put(req); err != nil {
+				return skerr.Wrapf(err, "Failed to update manual roll request")
+			}
 		}
 	}
 	return nil

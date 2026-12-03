@@ -65,6 +65,20 @@ func TestWithTimeout(t *testing.T) {
 	require.Equal(t, errTimeout, err)
 }
 
+func TestIsRetryableStatus(t *testing.T) {
+	for _, code := range retryErrors {
+		require.True(t, isRetryableStatus(status.New(code, "transient error")), "expected %s to be retryable", code)
+	}
+	require.True(t, isRetryableStatus(status.New(codes.InvalidArgument, "The referenced transaction has expired or is no longer valid.")))
+	require.True(t, isRetryableStatus(status.New(codes.InvalidArgument, "TRANSACTION HAS EXPIRED")))
+	require.True(t, isRetryableStatus(status.New(codes.InvalidArgument, "Transaction is no longer valid.")))
+	require.False(t, isRetryableStatus(status.New(codes.InvalidArgument, "invalid document path")))
+	require.False(t, isRetryableStatus(status.New(codes.InvalidArgument, "too many writes in transaction")))
+	require.False(t, isRetryableStatus(status.New(codes.FailedPrecondition, "The referenced transaction has expired or is no longer valid.")))
+	require.False(t, isRetryableStatus(status.New(codes.NotFound, "not found")))
+	require.False(t, isRetryableStatus(status.New(codes.PermissionDenied, "permission denied")))
+}
+
 func TestWithTimeoutAndRetries(t *testing.T) {
 	c, cleanup := newClientForTesting(context.Background(), t)
 	defer cleanup()
@@ -90,6 +104,32 @@ func TestWithTimeoutAndRetries(t *testing.T) {
 	})
 	require.EqualError(t, err, e.Error())
 	require.Equal(t, maxAttempts, attempted)
+
+	// Retry expired-transaction InvalidArgument errors.
+	invalidArgMetric := c.errorMetrics[codes.InvalidArgument.String()]
+	before := invalidArgMetric.Get()
+	attempted = 0
+	err = c.withTimeoutAndRetries(context.Background(), maxAttempts, timeout, func(ctx context.Context) error {
+		attempted++
+		if attempted == 1 {
+			return status.Errorf(codes.InvalidArgument, "The referenced transaction has expired or is no longer valid.")
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, attempted)
+	require.Equal(t, before+1, invalidArgMetric.Get())
+
+	// No retry for other InvalidArgument errors.
+	attempted = 0
+	invalidArgErr := status.Errorf(codes.InvalidArgument, "invalid document path")
+	err = c.withTimeoutAndRetries(context.Background(), maxAttempts, timeout, func(ctx context.Context) error {
+		attempted++
+		return invalidArgErr
+	})
+	require.EqualError(t, err, invalidArgErr.Error())
+	require.Equal(t, 1, attempted)
+	require.Equal(t, before+1, invalidArgMetric.Get())
 
 	// No retry for non-retryable errors.
 	attempted = 0

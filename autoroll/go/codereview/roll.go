@@ -605,29 +605,39 @@ func updateIssueFromGitHubPullRequest(i *autoroll.AutoRollIssue, pullRequest *gi
 		}
 	}
 
+	isDirty := pullRequest.GetMergeableState() == github.MERGEABLE_STATE_DIRTY
 	if i.IsDryRun {
 		i.CqFinished = false
 		i.CqSuccess = false
-		// The roller should not be looking at github checks to determine when the dry run passes,
-		// it should be relying on the project's "commit queue" to do this instead.
-		// Flutter's merge bot does not handle dry runs yet. https://github.com/flutter/flutter/issues/61955
-		// has been filed to add this functionality.
-		//
-		// Sometimes the github API does not return the correct number of checks, try to workaround
-		// this by only looking at a PR if it is > GITHUB_PR_DURATION_FOR_CHECKS old (Flutter's merge
-		// bot waits for 1 hour).
-		if time.Since(pullRequest.GetCreatedAt()) > GitHubPRDurationForChecks {
+		// Merged, closed (unmerged), and merge-conflicted PRs are final states
+		// and don't need to wait for GitHubPRDurationForChecks.
+		if pullRequest.GetMerged() {
+			i.DryRunFinished = true
+			i.DryRunSuccess = true
+		} else if isDirty || pullRequest.GetState() == github.CLOSED_STATE {
+			i.DryRunFinished = true
+			i.DryRunSuccess = false
+		} else if time.Since(pullRequest.GetCreatedAt()) > GitHubPRDurationForChecks {
+			// The roller should not be looking at github checks to determine when the dry run passes,
+			// it should be relying on the project's "commit queue" to do this instead.
+			// Flutter's merge bot does not handle dry runs yet. https://github.com/flutter/flutter/issues/61955
+			// has been filed to add this functionality.
+			//
+			// Sometimes the github API does not return the correct number of checks, try to workaround
+			// this by only looking at a PR if it is > GITHUB_PR_DURATION_FOR_CHECKS old (Flutter's merge
+			// bot waits for 1 hour).
+			//
 			// Failing fast via AtleastOneTrybotFailure relies on GitHub.GetChecks returning only
 			// the latest run per check name (ListCheckRunsForRef default filter=latest) and latest
 			// status per context, since GitHub TryResults include the check ID in Builder.
-			i.DryRunFinished = pullRequest.GetState() == github.CLOSED_STATE || pullRequest.GetMerged() || (len(i.TryResults) > 0 && (i.AllTrybotsFinished() || i.AtleastOneTrybotFailure()))
-			i.DryRunSuccess = pullRequest.GetMerged() || (pullRequest.GetState() != github.CLOSED_STATE && i.DryRunFinished && len(i.TryResults) > 0 && i.AllTrybotsSucceeded())
+			i.DryRunFinished = len(i.TryResults) > 0 && (i.AllTrybotsFinished() || i.AtleastOneTrybotFailure())
+			i.DryRunSuccess = i.DryRunFinished && len(i.TryResults) > 0 && i.AllTrybotsSucceeded()
 		} else {
 			i.DryRunFinished = false
 			i.DryRunSuccess = false
 		}
 	} else {
-		i.CqFinished = pullRequest.GetState() == github.CLOSED_STATE || pullRequest.GetMerged() || !doesWaitingForTreeLabelExist || (pullRequest.GetMergeableState() == github.MERGEABLE_STATE_DIRTY)
+		i.CqFinished = pullRequest.GetState() == github.CLOSED_STATE || pullRequest.GetMerged() || !doesWaitingForTreeLabelExist || isDirty
 		i.CqSuccess = pullRequest.GetMerged()
 		i.DryRunFinished = false
 		i.DryRunSuccess = false

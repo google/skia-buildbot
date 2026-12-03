@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -85,6 +86,12 @@ var (
 		codes.Unavailable,
 		codes.Canceled,
 	}
+
+	// Firestore returns InvalidArgument (with no structured error detail) when a
+	// transaction expires or is invalidated, e.g. when a Commit retry reuses an
+	// invalidated transaction ID. Matching this pattern is intentionally scoped
+	// to InvalidArgument so other InvalidArgument errors are not retried.
+	expiredTransactionErrRegex = regexp.MustCompile(`(?i)transaction.*(expired|no longer valid)`)
 
 	// errIterTooLong is a special error used in conjunction with
 	// MAX_ITER_TIME and IterDocs to prevent running into server timeouts
@@ -178,12 +185,15 @@ func NewClient(ctx context.Context, project, app, instance string, opts ...optio
 		"app":      app,
 		"instance": instance,
 	}
-	errorMetrics := make(map[string]metrics2.Counter, len(retryErrors))
+	errorMetrics := make(map[string]metrics2.Counter, len(retryErrors)+1)
 	for _, code := range retryErrors {
 		errorMetrics[code.String()] = metrics2.GetCounter("firestore_retryable_errors", metricTags, map[string]string{
 			"error": code.String(),
 		})
 	}
+	errorMetrics[codes.InvalidArgument.String()] = metrics2.GetCounter("firestore_retryable_errors", metricTags, map[string]string{
+		"error": codes.InvalidArgument.String(),
+	})
 
 	return &Client{
 		Client:         client,
@@ -348,6 +358,18 @@ func withTimeout(ctx context.Context, timeout time.Duration, fn func(context.Con
 	return fn(ctx)
 }
 
+// isRetryableStatus returns true if the given gRPC status error should be
+// retried.
+func isRetryableStatus(st *status.Status) bool {
+	code := st.Code()
+	for _, retryCode := range retryErrors {
+		if code == retryCode {
+			return true
+		}
+	}
+	return code == codes.InvalidArgument && expiredTransactionErrRegex.MatchString(st.Message())
+}
+
 // withTimeoutAndRetries runs the given function with the given timeout and a
 // maximum of the given number of attempts. The timeout is applied for each
 // attempt.
@@ -367,19 +389,10 @@ func (c *Client) withTimeoutAndRetries(ctx context.Context, attempts int, timeou
 			// Do not retry if the passed-in context is expired.
 			return ctx.Err()
 		} else if st, ok := status.FromError(unwrapped); ok {
-			// Retry if we encountered a retryable error code.
-			code := st.Code()
-			retry := false
-			for _, retryCode := range retryErrors {
-				if code == retryCode {
-					retry = true
-					c.errorMetrics[code.String()].Inc(1)
-					break
-				}
-			}
-			if !retry {
+			if !isRetryableStatus(st) {
 				return err
 			}
+			c.errorMetrics[st.Code().String()].Inc(1)
 		} else if unwrapped != context.DeadlineExceeded {
 			// withTimeout uses context.WithDeadline to implement
 			// timeouts, therefore we may have received the
@@ -520,7 +533,10 @@ func (c *Client) IterDocsInParallel(ctx context.Context, name, detail string, qu
 }
 
 // RunTransaction runs the given function in a transaction. Uses the given
-// maximum number of attempts and the given per-attempt timeout.
+// maximum number of attempts and the given per-attempt timeout. Retries may
+// re-run fn after an ambiguous commit failure (e.g. Unavailable,
+// DeadlineExceeded, or an expired-transaction InvalidArgument), so fn must be
+// idempotent or re-check persisted state rather than applying writes blindly.
 func (c *Client) RunTransaction(ctx context.Context, name, detail string, attempts int, timeout time.Duration, fn func(context.Context, *firestore.Transaction) error) error {
 	defer c.recordOp(name, detail)()
 	return c.withTimeoutAndRetries(ctx, attempts, timeout, func(ctx context.Context) error {

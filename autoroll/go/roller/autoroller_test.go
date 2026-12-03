@@ -16,9 +16,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.skia.org/infra/autoroll/go/codereview"
 	"go.skia.org/infra/autoroll/go/config"
 	"go.skia.org/infra/autoroll/go/manual"
+	manual_mocks "go.skia.org/infra/autoroll/go/manual/mocks"
 	"go.skia.org/infra/autoroll/go/modes"
+	modes_mocks "go.skia.org/infra/autoroll/go/modes/mocks"
 	"go.skia.org/infra/autoroll/go/revision"
 	"go.skia.org/infra/autoroll/go/roller_cleanup"
 	roller_cleanup_mocks "go.skia.org/infra/autoroll/go/roller_cleanup/mocks"
@@ -26,6 +29,7 @@ import (
 	"go.skia.org/infra/go/depot_tools"
 	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/gcs"
+	"go.skia.org/infra/go/gerrit"
 	gerrit_mocks "go.skia.org/infra/go/gerrit/mocks"
 	"go.skia.org/infra/go/git/git_common"
 	"go.skia.org/infra/go/github"
@@ -420,4 +424,125 @@ func TestRequestCleanup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleManualRolls_SkipsNoOpPut(t *testing.T) {
+	ctx := context.Background()
+	const rollerName = "fake-roller"
+	const gerritURL = "https://fake-review.googlesource.com"
+
+	makeChangeInfo := func(issueNum int64, labels map[string]int, status string) *gerrit.ChangeInfo {
+		ci := &gerrit.ChangeInfo{
+			Issue:   issueNum,
+			Project: "fake-project",
+			Status:  status,
+			Labels:  map[string]*gerrit.LabelEntry{},
+			Owner:   &gerrit.Person{Email: "roller@example.com"},
+		}
+		gerrit.SetLabels(ci, labels)
+		return ci
+	}
+
+	setup := func(t *testing.T) (*AutoRoller, *gerrit_mocks.GerritInterface, *manual_mocks.DB) {
+		mockGerrit := gerrit_mocks.NewGerritInterface(t)
+		mockGerrit.On("GetUserEmail", testutils.AnyContext).Return("roller@example.com", nil).Once()
+		mockGerrit.On("Config").Return(gerrit.ConfigAndroid).Maybe()
+		mockGerrit.On("GetRepoUrl").Return("https://fake.googlesource.com").Maybe()
+
+		cr, err := codereview.NewGerrit(&config.GerritConfig{
+			Url:     gerritURL,
+			Project: "fake-project",
+			Config:  config.GerritConfig_ANDROID,
+		}, mockGerrit, mockhttpclient.NewURLMock().Client())
+		require.NoError(t, err)
+
+		mockModes := modes_mocks.NewModeHistory(t)
+		mockModes.On("CurrentMode").Return(&modes.ModeChange{Mode: modes.ModeRunning})
+
+		mockManualDB := manual_mocks.NewDB(t)
+		r := &AutoRoller{
+			cfg:          &config.Config{RollerName: rollerName},
+			codereview:   cr,
+			lastRollRev:  &revision.Revision{Id: "rev0"},
+			nextRollRev:  &revision.Revision{Id: "rev1"},
+			tipRev:       &revision.Revision{Id: "rev2"},
+			manualRollDB: mockManualDB,
+			modeHistory:  mockModes,
+		}
+		return r, mockGerrit, mockManualDB
+	}
+
+	t.Run("unchanged STATUS_STARTED dry run skips Put", func(t *testing.T) {
+		r, mockGerrit, mockManualDB := setup(t)
+		req := &manual.ManualRollRequest{
+			Id:       "req-1",
+			Revision: "rev1",
+			Status:   manual.STATUS_STARTED,
+			Url:      gerritURL + "/c/123",
+			DryRun:   true,
+		}
+		mockManualDB.On("GetIncomplete", rollerName).Return([]*manual.ManualRollRequest{req}, nil).Once()
+		ci := makeChangeInfo(123, gerrit.ConfigAndroid.SetDryRunLabels, gerrit.ChangeStatusNew)
+		mockGerrit.On("GetIssueProperties", testutils.AnyContext, int64(123)).Return(ci, nil).Once()
+
+		require.NoError(t, r.handleManualRolls(ctx))
+		require.Equal(t, manual.STATUS_STARTED, req.Status)
+		require.Equal(t, manual.RESULT_UNKNOWN, req.Result)
+	})
+
+	t.Run("unchanged STATUS_STARTED non-dry run skips Put", func(t *testing.T) {
+		r, mockGerrit, mockManualDB := setup(t)
+		req := &manual.ManualRollRequest{
+			Id:       "req-2",
+			Revision: "rev1",
+			Status:   manual.STATUS_STARTED,
+			Url:      gerritURL + "/c/124",
+			DryRun:   false,
+		}
+		mockManualDB.On("GetIncomplete", rollerName).Return([]*manual.ManualRollRequest{req}, nil).Once()
+		ci := makeChangeInfo(124, gerrit.ConfigAndroid.SetCqLabels, gerrit.ChangeStatusNew)
+		mockGerrit.On("GetIssueProperties", testutils.AnyContext, int64(124)).Return(ci, nil).Once()
+
+		require.NoError(t, r.handleManualRolls(ctx))
+		require.Equal(t, manual.STATUS_STARTED, req.Status)
+		require.Equal(t, manual.RESULT_UNKNOWN, req.Result)
+	})
+
+	t.Run("completed STATUS_STARTED dry run calls Put", func(t *testing.T) {
+		r, mockGerrit, mockManualDB := setup(t)
+		req := &manual.ManualRollRequest{
+			Id:       "req-3",
+			Revision: "rev1",
+			Status:   manual.STATUS_STARTED,
+			Url:      gerritURL + "/c/125",
+			DryRun:   true,
+		}
+		mockManualDB.On("GetIncomplete", rollerName).Return([]*manual.ManualRollRequest{req}, nil).Once()
+		ci := makeChangeInfo(125, gerrit.ConfigAndroid.DryRunSuccessLabels, gerrit.ChangeStatusNew)
+		mockGerrit.On("GetIssueProperties", testutils.AnyContext, int64(125)).Return(ci, nil).Once()
+		mockManualDB.On("Put", req).Return(nil).Once()
+
+		require.NoError(t, r.handleManualRolls(ctx))
+		require.Equal(t, manual.STATUS_COMPLETE, req.Status)
+		require.Equal(t, manual.RESULT_SUCCESS, req.Result)
+	})
+
+	t.Run("changed Url on STATUS_STARTED roll calls Put", func(t *testing.T) {
+		r, mockGerrit, mockManualDB := setup(t)
+		req := &manual.ManualRollRequest{
+			Id:       "req-4",
+			Revision: "rev1",
+			Status:   manual.STATUS_STARTED,
+			Url:      "https://old-review.googlesource.com/c/126",
+			DryRun:   true,
+		}
+		mockManualDB.On("GetIncomplete", rollerName).Return([]*manual.ManualRollRequest{req}, nil).Once()
+		ci := makeChangeInfo(126, gerrit.ConfigAndroid.SetDryRunLabels, gerrit.ChangeStatusNew)
+		mockGerrit.On("GetIssueProperties", testutils.AnyContext, int64(126)).Return(ci, nil).Once()
+		mockManualDB.On("Put", req).Return(nil).Once()
+
+		require.NoError(t, r.handleManualRolls(ctx))
+		require.Equal(t, manual.STATUS_STARTED, req.Status)
+		require.Equal(t, gerritURL+"/c/126", req.Url)
+	})
 }
