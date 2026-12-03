@@ -17,6 +17,7 @@ import (
 	"cloud.google.com/go/pubsub"
 	"github.com/go-chi/chi/v5"
 	"go.skia.org/infra/go/alerts"
+	"go.skia.org/infra/go/cleanup"
 	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/metrics2"
@@ -38,9 +39,11 @@ var (
 
 // metrics
 var (
-	failureCounter = metrics2.GetCounter("pubsub_send_failure", nil)
-	successCounter = metrics2.GetCounter("pubsub_send_success", nil)
-	liveness       = metrics2.NewLiveness("alert_to_pubsub_incoming_alerts")
+	failureCounter  = metrics2.GetCounter("pubsub_send_failure", nil)
+	successCounter  = metrics2.GetCounter("pubsub_send_success", nil)
+	inFlightCounter = metrics2.GetCounter("pubsub_send_in_flight", nil)
+	sendLatency     = metrics2.GetFloat64SummaryMetric("pubsub_send_latency_s", nil)
+	liveness        = metrics2.NewLiveness("alert_to_pubsub_incoming_alerts")
 )
 
 var (
@@ -121,25 +124,48 @@ func (a *Alert) ResolvedAt(ts time.Time) bool {
 	return !a.EndsAt.After(ts)
 }
 
-func sendPubSub(ctx context.Context, m map[string]string, topic *pubsub.Topic) {
-	if m[alerts.LOCATION] == "" {
-		m[alerts.LOCATION] = *location
+// sendPubSub queues the given messages to be published asynchronously to the
+// topic and awaits the results in a background goroutine to update metrics and
+// log failures. It uses its own background context (bounded by
+// topic.PublishSettings.Timeout) so publishing outlives the caller's request.
+func sendPubSub(topic *pubsub.Topic, msgs ...map[string]string) {
+	ctx := context.Background()
+	start := time.Now()
+	pubsubMsgs := make([]*pubsub.Message, 0, len(msgs))
+	results := make([]*pubsub.PublishResult, 0, len(msgs))
+	for _, msg := range msgs {
+		if msg[alerts.LOCATION] == "" {
+			msg[alerts.LOCATION] = *location
+		}
+		b, err := json.Marshal(msg)
+		if err != nil {
+			sklog.Errorf("Failed to encode message Data: %s: %#v", err, msg)
+			continue
+		}
+		pubsubMsg := &pubsub.Message{
+			Data: b,
+		}
+		// Queue inline so messages are batched and registered with the topic
+		// before returning (and before topic.Stop runs on shutdown).
+		pubsubMsgs = append(pubsubMsgs, pubsubMsg)
+		results = append(results, topic.Publish(ctx, pubsubMsg))
 	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		sklog.Errorf("Failed to encode message Data: %s: %#v", err, m)
+	if len(results) == 0 {
 		return
 	}
-	msg := &pubsub.Message{
-		Data: b,
-	}
-	res := topic.Publish(ctx, msg)
-	if _, err := res.Get(ctx); err != nil {
-		failureCounter.Inc(1)
-		sklog.Errorf("Failed to send message %+v: %s", msg, err)
-	} else {
-		successCounter.Inc(1)
-	}
+	inFlightCounter.Inc(int64(len(results)))
+	go func() {
+		for i, res := range results {
+			if _, err := res.Get(ctx); err != nil {
+				failureCounter.Inc(1)
+				sklog.Errorf("Failed to send message %+v: %s", pubsubMsgs[i], err)
+			} else {
+				successCounter.Inc(1)
+			}
+			inFlightCounter.Dec(1)
+		}
+		sendLatency.Observe(time.Since(start).Seconds())
+	}()
 }
 
 type Server struct {
@@ -166,27 +192,27 @@ func (s *Server) alertHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sklog.Infof("Received %d incomingAlerts.", len(incomingAlerts))
+	msgs := make([]map[string]string, 0, len(incomingAlerts)+1)
 	for _, alert := range incomingAlerts {
-		m := map[string]string{
+		msg := map[string]string{
 			alerts.STATE:   stateFromResolved[alert.Resolved()],
 			LINK_TO_SOURCE: alert.GeneratorURL,
 		}
 		for k, v := range alert.Labels {
-			m[k] = v
+			msg[k] = v
 		}
 		for k, v := range alert.Annotations {
-			m[k] = v
+			msg[k] = v
 		}
-		// Do not use r.Context() here because we could run into "context deadline exceeded".
-		sendPubSub(context.Background(), m, s.topic)
+		msgs = append(msgs, msg)
 	}
 
 	// Send a healthz alert to be used as a marker that pubsub is still working.
-	m := map[string]string{
+	msgs = append(msgs, map[string]string{
 		"__name__": "HEALTHZ",
-	}
+	})
 	sklog.Info("healthz")
-	sendPubSub(context.Background(), m, s.topic)
+	sendPubSub(s.topic, msgs...)
 }
 
 func main() {
@@ -217,11 +243,11 @@ func main() {
 			sklog.Fatal(err)
 		}
 	}
+	cleanup.AtExit(topic.Stop)
 	if *simulate {
 		go func() {
 			for range time.Tick(*period) {
-				sendPubSub(ctx, sim1, topic)
-				sendPubSub(ctx, sim2, topic)
+				sendPubSub(topic, sim1, sim2)
 			}
 		}()
 	}
