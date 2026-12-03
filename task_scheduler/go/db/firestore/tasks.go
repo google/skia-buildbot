@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	fs "cloud.google.com/go/firestore"
@@ -237,65 +238,90 @@ func (d *firestoreDB) PutTasksInChunks(ctx context.Context, tasks []*types.Task)
 	})
 }
 
-// SearchTasks implements db.JobReader.
-func (d *firestoreDB) SearchTasks(ctx context.Context, params *db.TaskSearchParams) ([]*types.Task, error) {
+// SearchTasks implements db.TaskReader.
+func (d *firestoreDB) SearchTasks(ctx context.Context, params *db.TaskSearchParams) ([]*types.Task, string, error) {
 	ctx, span := trace.StartSpan(ctx, "db_SearchTasks", trace.WithSampler(trace.ProbabilitySampler(0.01)))
 	defer span.End()
 
-	// Firestore requires all multi-column indexes to be created in advance.
-	// Because we can't predict which search parameters will be given (and
-	// because we don't want to create indexes for every combination of
-	// parameters), we search by the parameter we think will limit the results
-	// the most, then filter those results by the other parameters.
+	// Every equality field below requires a (Field ASC, Created DESC) composite
+	// index on the tasks collection so Firestore can merge arbitrary combinations
+	// with OrderBy(Created DESC).
+	// Additionally, BlamelistContains requires (Commits ARRAY_CONTAINS, Created DESC).
+	// Because Firestore cannot merge array-contains with arbitrary equality
+	// composite indexes, queries with BlamelistContains filter by Commits in
+	// Firestore and apply any additional filters via db.MatchTask in memory.
+	// Any new TaskSearchParams filter field must have its composite index created
+	// and READY in Firestore before deploying queries that use it.
+	type eqFilter struct {
+		field string
+		val   interface{}
+	}
+	eqs := []eqFilter{}
+	addEq := func(field string, val interface{}) {
+		eqs = append(eqs, eqFilter{field: field, val: val})
+	}
+	if params.Attempt != nil {
+		addEq("Attempt", *params.Attempt)
+	}
+	if params.ForcedJobId != nil {
+		addEq("ForcedJobId", *params.ForcedJobId)
+	}
+	if params.Issue != nil {
+		addEq("Issue", *params.Issue)
+	}
+	if params.Name != nil {
+		addEq("Name", *params.Name)
+	}
+	if params.Patchset != nil {
+		addEq("Patchset", *params.Patchset)
+	}
+	if params.Repo != nil {
+		addEq("Repo", *params.Repo)
+	}
+	if params.Revision != nil {
+		addEq("Revision", *params.Revision)
+	}
+	if params.Status != nil {
+		addEq("Status", *params.Status)
+	}
+
 	q := d.tasks().Query
-	term := "none"
-	if params.TimeEnd == nil || util.TimeIsZero(*params.TimeEnd) {
-		end := now.Now(ctx)
-		params.TimeEnd = &end
-	}
-	if params.TimeStart == nil || util.TimeIsZero(*params.TimeStart) {
-		start := (*params.TimeEnd).Add(-24 * time.Hour)
-		params.TimeStart = &start
-	}
-	if params.ForcedJobId != nil && *params.ForcedJobId != "" {
-		q = q.Where("ForcedJobId", "==", *params.ForcedJobId)
-		term = fmt.Sprintf("ForcedJobId == %s", *params.ForcedJobId)
-	} else if params.Issue != nil && *params.Issue != "" {
-		q = q.Where("Issue", "==", *params.Issue)
-		term = fmt.Sprintf("Issue == %s", *params.Issue)
-	} else if params.BlamelistContains != nil {
-		q = q.Where("Commits", "array-contains", params.BlamelistContains)
-		term = fmt.Sprintf("Commits contains %s", *params.BlamelistContains)
-	} else if params.Revision != nil {
-		q = q.Where("Revision", "==", *params.Revision)
-		term = fmt.Sprintf("Revision == %s", *params.Revision)
-
-		// Name is compatible with Revision because we have an index for it.
-		if params.Name != nil {
-			q = q.Where("Name", "==", *params.Name)
-			term += fmt.Sprintf(" and Name == %s", *params.Name)
-		}
-	} else if params.Status != nil && *params.Status == types.TASK_STATUS_RUNNING {
-		q = q.Where("Status", "==", *params.Status)
-		term = fmt.Sprintf("Status == %s", *params.Status)
+	terms := []string{}
+	postFilter := false
+	if params.BlamelistContains != nil {
+		q = q.Where("Commits", "array-contains", *params.BlamelistContains)
+		terms = append(terms, fmt.Sprintf("Commits contains %s", *params.BlamelistContains))
+		postFilter = len(eqs) > 0
 	} else {
-		term = fmt.Sprintf("Created in [%s, %s)", params.TimeStart, params.TimeEnd)
-		q = q.Where(KEY_CREATED, "<", params.TimeEnd).Where(KEY_CREATED, ">=", params.TimeStart)
-
-		// Repo is compatible with TimeStart and TimeEnd because we have an
-		// index for it.
-		if params.Repo != nil {
-			q = q.Where("Repo", "==", *params.Repo)
-			term += fmt.Sprintf(" and Repo == %s", *params.Repo)
+		for _, f := range eqs {
+			q = q.Where(f.field, "==", f.val)
+			terms = append(terms, fmt.Sprintf("%s == %v", f.field, f.val))
 		}
 	}
-	limit := db.SearchResultLimit
-	if params.Limit != nil {
-		limit = *params.Limit
+
+	bounds, err := db.ResolveSearchBounds(params.TimeStart, params.TimeEnd, params.PageToken, params.Limit)
+	if err != nil {
+		return nil, "", err
+	}
+	if bounds.Empty {
+		return []*types.Task{}, "", nil
+	}
+	q, terms, err = d.applySearchBounds(ctx, d.tasks(), "task", q, bounds, terms)
+	if err != nil {
+		return nil, "", err
+	}
+	if bounds.Limit > 0 && !postFilter {
+		// Fetch one extra result to find out whether there is another page.
+		q = q.Limit(bounds.Limit + 1)
+	}
+
+	term := "none"
+	if len(terms) > 0 {
+		term = strings.Join(terms, " and ")
 	}
 
 	results := []*types.Task{}
-	err := d.client.IterDocs(ctx, "SearchTasks", term, q, DEFAULT_ATTEMPTS, GET_MULTI_TIMEOUT, func(doc *fs.DocumentSnapshot) error {
+	err = d.client.IterDocs(ctx, "SearchTasks", term, q, DEFAULT_ATTEMPTS, GET_MULTI_TIMEOUT, func(doc *fs.DocumentSnapshot) error {
 		var task types.Task
 		if err := doc.DataTo(&task); err != nil {
 			return err
@@ -303,7 +329,7 @@ func (d *firestoreDB) SearchTasks(ctx context.Context, params *db.TaskSearchPara
 		if db.MatchTask(&task, params) {
 			results = append(results, &task)
 		}
-		if limit > 0 && len(results) >= limit {
+		if bounds.Limit > 0 && len(results) > bounds.Limit {
 			return db.ErrDoneSearching
 		}
 		return nil
@@ -311,6 +337,9 @@ func (d *firestoreDB) SearchTasks(ctx context.Context, params *db.TaskSearchPara
 	if err == db.ErrDoneSearching {
 		err = nil
 	}
+	results, nextPageToken := db.PaginateSearchResults(results, bounds.Limit, func(task *types.Task) (time.Time, string) {
+		return task.Created, task.Id
+	})
 	sklog.Infof("Searching tasks; terms: %q; results: %d", term, len(results))
-	return results, err
+	return results, nextPageToken, err
 }

@@ -420,6 +420,70 @@ func TestSearchTasks(t *testing.T) {
 	// convertTasks.
 }
 
+func TestSearchTasksPagination(t *testing.T) {
+	ctx := alogin.FakeStatus(context.Background(), &unauthorizedStatus)
+	d := memory.NewInMemoryDB()
+	srv := &taskSchedulerServiceImpl{db: d}
+
+	total := db.SearchResultLimit + 5
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	tasks := make([]*types.Task, total)
+	for i := 0; i < total; i++ {
+		tasks[i] = &types.Task{
+			Created: base.Add(time.Duration(i) * time.Minute),
+			TaskKey: types.TaskKey{
+				Name: "my-task",
+				RepoState: types.RepoState{
+					Repo: fakeRepo,
+				},
+			},
+		}
+	}
+	require.NoError(t, d.PutTasks(ctx, tasks))
+
+	// Page 1 returns SearchResultLimit newest tasks and a next_page_token.
+	res1, err := srv.SearchTasks(ctx, &SearchTasksRequest{
+		HasName: true,
+		Name:    "my-task",
+	})
+	require.NoError(t, err)
+	require.Len(t, res1.Tasks, db.SearchResultLimit)
+	require.NotEmpty(t, res1.NextPageToken)
+
+	// Page 2 returns the remaining 5 tasks and no next_page_token.
+	res2, err := srv.SearchTasks(ctx, &SearchTasksRequest{
+		HasName:   true,
+		Name:      "my-task",
+		PageToken: res1.NextPageToken,
+	})
+	require.NoError(t, err)
+	require.Len(t, res2.Tasks, 5)
+	require.Empty(t, res2.NextPageToken)
+
+	// Combined results are newest-first with no duplicates or gaps.
+	seen := make([]string, 0, total)
+	for _, task := range res1.Tasks {
+		seen = append(seen, task.Id)
+	}
+	for _, task := range res2.Tasks {
+		seen = append(seen, task.Id)
+	}
+	expected := make([]string, 0, total)
+	for i := total - 1; i >= 0; i-- {
+		expected = append(expected, tasks[i].Id)
+	}
+	require.Equal(t, expected, seen)
+
+	// Invalid page token returns Twirp InvalidArgument.
+	_, err = srv.SearchTasks(ctx, &SearchTasksRequest{
+		PageToken: "invalid!!!",
+	})
+	require.Error(t, err)
+	twerr, ok := err.(twirp.Error)
+	require.True(t, ok)
+	require.Equal(t, twirp.InvalidArgument, twerr.Code())
+}
+
 func TestGetSkipTaskRules(t *testing.T) {
 
 	ctx, srv, _, _, skipRule, _, cleanup := setup(t)

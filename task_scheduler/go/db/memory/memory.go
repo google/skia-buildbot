@@ -199,16 +199,34 @@ func (d *InMemoryTaskDB) watchModifiedData(mod <-chan []*types.Task) {
 }
 
 // SearchTasks implements db.TaskReader.
-func (d *InMemoryTaskDB) SearchTasks(ctx context.Context, params *db.TaskSearchParams) ([]*types.Task, error) {
+func (d *InMemoryTaskDB) SearchTasks(ctx context.Context, params *db.TaskSearchParams) ([]*types.Task, string, error) {
 	d.tasksMtx.RLock()
 	defer d.tasksMtx.RUnlock()
-	rv := []*types.Task{}
-	for _, task := range d.tasks {
-		if db.MatchTask(task, params) {
-			rv = append(rv, task.Copy())
+
+	bounds, err := db.ResolveSearchBounds(params.TimeStart, params.TimeEnd, params.PageToken, params.Limit)
+	if err != nil {
+		return nil, "", err
+	}
+	if bounds.Empty {
+		return []*types.Task{}, "", nil
+	}
+	if bounds.UseCursor {
+		if _, ok := d.tasks[bounds.CursorID]; !ok {
+			return nil, "", fmt.Errorf("%w: cursor task %q not found", db.ErrInvalidPageToken, bounds.CursorID)
 		}
 	}
-	return rv, nil
+
+	rv := []*types.Task{}
+	for _, task := range d.tasks {
+		if !db.MatchTask(task, params) || bounds.Excludes(task.Created, task.Id) {
+			continue
+		}
+		rv = append(rv, task.Copy())
+	}
+	rv, nextPageToken := db.SortAndPaginateSearchResults(rv, bounds.Limit, func(task *types.Task) (time.Time, string) {
+		return task.Created, task.Id
+	})
+	return rv, nextPageToken, nil
 }
 
 // NewInMemoryTaskDB returns an extremely simple, inefficient, in-memory TaskDB
@@ -419,21 +437,12 @@ func (d *InMemoryJobDB) SearchJobs(ctx context.Context, params *db.JobSearchPara
 
 	rv := []*types.Job{}
 	for _, job := range d.jobs {
-		if !db.MatchJob(job, params) {
-			continue
-		}
-		if bounds.UseCursor && (job.Created.After(bounds.CursorCreated) || (job.Created.Equal(bounds.CursorCreated) && job.Id >= bounds.CursorID)) {
+		if !db.MatchJob(job, params) || bounds.Excludes(job.Created, job.Id) {
 			continue
 		}
 		rv = append(rv, job.Copy())
 	}
-	sort.Slice(rv, func(i, j int) bool {
-		if !rv[i].Created.Equal(rv[j].Created) {
-			return rv[i].Created.After(rv[j].Created)
-		}
-		return rv[i].Id > rv[j].Id
-	})
-	rv, nextPageToken := db.PaginateSearchResults(rv, bounds.Limit, func(job *types.Job) (time.Time, string) {
+	rv, nextPageToken := db.SortAndPaginateSearchResults(rv, bounds.Limit, func(job *types.Job) (time.Time, string) {
 		return job.Created, job.Id
 	})
 	return rv, nextPageToken, nil

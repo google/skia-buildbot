@@ -82,8 +82,12 @@ type TaskReader interface {
 	// may or may not be empty.
 	ModifiedTasksCh(context.Context) <-chan []*types.Task
 
-	// SearchTasks retrieves all matching Tasks from the DB.
-	SearchTasks(context.Context, *TaskSearchParams) ([]*types.Task, error)
+	// SearchTasks retrieves matching Tasks from the DB, ordered by Created
+	// descending then Id descending, up to Limit (default SearchResultLimit).
+	// It also returns an opaque token which may be passed as PageToken, with
+	// the same search parameters, to retrieve the next page. The token is
+	// empty if there are no more results.
+	SearchTasks(context.Context, *TaskSearchParams) ([]*types.Task, string, error)
 }
 
 // TaskDB is used by the task scheduler to store Tasks.
@@ -356,6 +360,29 @@ func PaginateSearchResults[T any](items []T, limit int, key func(T) (time.Time, 
 	return items, encodePageToken(created, id)
 }
 
+// Excludes reports whether an item at (created, id) is at or before the
+// pagination cursor (and therefore excluded from the current page).
+func (b SearchBounds) Excludes(created time.Time, id string) bool {
+	if !b.UseCursor {
+		return false
+	}
+	return created.After(b.CursorCreated) || (created.Equal(b.CursorCreated) && id >= b.CursorID)
+}
+
+// SortAndPaginateSearchResults orders items by (Created DESC, Id DESC) and
+// then applies PaginateSearchResults.
+func SortAndPaginateSearchResults[T any](items []T, limit int, key func(T) (time.Time, string)) ([]T, string) {
+	sort.Slice(items, func(i, j int) bool {
+		ci, idi := key(items[i])
+		cj, idj := key(items[j])
+		if !ci.Equal(cj) {
+			return ci.After(cj)
+		}
+		return idi > idj
+	})
+	return PaginateSearchResults(items, limit, key)
+}
+
 // SearchBoolEqual compares the two bools and returns true if the first is
 // nil or equal to the second.
 func SearchBoolEqual(search *bool, test bool) bool {
@@ -434,8 +461,8 @@ func FilterJobs(jobs []*types.Job, p *JobSearchParams) []*types.Job {
 func MatchTask(t *types.Task, p *TaskSearchParams) bool {
 	// Compare all attributes which are provided.
 	return true &&
-		(p.TimeStart == nil || !(*p.TimeStart).After(t.Created)) &&
-		(p.TimeEnd == nil || t.Created.Before(*p.TimeEnd)) &&
+		(p.TimeStart == nil || util.TimeIsZero(*p.TimeStart) || !(*p.TimeStart).After(t.Created)) &&
+		(p.TimeEnd == nil || util.TimeIsZero(*p.TimeEnd) || t.Created.Before(*p.TimeEnd)) &&
 		SearchInt64Equal(p.Attempt, int64(t.Attempt)) &&
 		SearchStringEqual(p.Issue, t.Issue) &&
 		SearchStringEqual(p.Patchset, t.Patchset) &&
@@ -462,9 +489,8 @@ func FilterTasks(tasks []*types.Task, p *TaskSearchParams) []*types.Task {
 
 // TaskSearchParams are parameters on which Tasks may be searched. All fields
 // are optional; if a field is not provided, the search will return Tasks with
-// any value for that field. If TimeEnd is not provided the search terminates at
-// the current time. If TimeStart is not provided the search begins 24 hours
-// before TimeEnd.
+// any value for that field. Results are ordered by Created descending, then
+// Id descending. Omitted TimeStart/TimeEnd are unbounded.
 type TaskSearchParams struct {
 	Attempt           *int64            `json:"attempt,string,omitempty"`
 	BlamelistContains *string           `json:"blamelistc_contains,omitempty"`
@@ -478,6 +504,7 @@ type TaskSearchParams struct {
 	TimeStart         *time.Time        `json:"time_start"`
 	TimeEnd           *time.Time        `json:"time_end"`
 	Limit             *int              `json:"limit"`
+	PageToken         string            `json:"page_token,omitempty"`
 }
 
 // RemoteDB allows retrieving tasks and jobs and full access to comments.

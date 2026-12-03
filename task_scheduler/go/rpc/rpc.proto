@@ -140,11 +140,16 @@ message SearchTasksRequest {
 	bool has_time_start = 16;
 	google.protobuf.Timestamp time_end = 17;
 	bool has_time_end = 18;
+	// Opaque pagination cursor from a previous SearchTasksResponse.next_page_token.
+	// Should be sent with the same search filters.
+	string page_token = 19;
 }
 
 // SearchTasksResponse is a response returned from SearchTasks.
 message SearchTasksResponse {
 	repeated Task tasks = 1;
+	// Opaque pagination cursor for fetching the next page; empty when no more results exist.
+	string next_page_token = 2;
 }
 
 // GetSkipTaskRulesRequest is a request to GetSkipTaskRules.

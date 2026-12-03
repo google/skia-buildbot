@@ -16,6 +16,8 @@ import (
 	"go.skia.org/infra/task_scheduler/go/db"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -131,4 +133,36 @@ func (d *firestoreDB) dateRangeHelper(ctx context.Context, name string, baseQuer
 
 	// Run the queries.
 	return d.client.IterDocsInParallel(ctx, name, fmt.Sprintf("%s - %s", start, end), queries, DEFAULT_ATTEMPTS, GET_MULTI_TIMEOUT, elem)
+}
+
+// applySearchBounds applies OrderBy(Created DESC) and the time and pagination
+// cursors from the given non-empty bounds to q.
+func (d *firestoreDB) applySearchBounds(ctx context.Context, col *fs.CollectionRef, kind string, q fs.Query, bounds db.SearchBounds, terms []string) (fs.Query, []string, error) {
+	// Keep TimeStart/TimeEnd as StartAfter/EndAt cursors rather than Where range
+	// filters because Firestore index merging only supports equality filters plus
+	// an OrderBy clause. For PageToken, pass a DocumentSnapshot to StartAfter so
+	// the Firestore client implicitly appends __name__ DESC for same-timestamp
+	// tie-breaking without requiring a second OrderBy clause (which would reject
+	// the one-value TimeStart/TimeEnd cursors).
+	q = q.OrderBy(KEY_CREATED, fs.Desc)
+	if bounds.UseCursor {
+		snap, err := d.client.Get(ctx, col.Doc(bounds.CursorID), DEFAULT_ATTEMPTS, GET_SINGLE_TIMEOUT)
+		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+			return q, terms, fmt.Errorf("%w: cursor %s %q not found", db.ErrInvalidPageToken, kind, bounds.CursorID)
+		} else if err != nil {
+			return q, terms, err
+		}
+		q = q.StartAfter(snap)
+		terms = append(terms, fmt.Sprintf("After (%s, %s)", bounds.CursorCreated, bounds.CursorID))
+	} else if bounds.HasEnd {
+		// Descending scan: StartAfter(TimeEnd) begins strictly before TimeEnd.
+		q = q.StartAfter(bounds.TimeEnd)
+		terms = append(terms, fmt.Sprintf("Created < %s", bounds.TimeEnd))
+	}
+	if bounds.HasStart {
+		// Descending scan: EndAt(TimeStart) stops inclusively at TimeStart.
+		q = q.EndAt(bounds.TimeStart)
+		terms = append(terms, fmt.Sprintf("Created >= %s", bounds.TimeStart))
+	}
+	return q, terms, nil
 }

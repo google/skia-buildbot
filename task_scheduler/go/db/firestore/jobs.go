@@ -309,31 +309,9 @@ func (d *firestoreDB) SearchJobs(ctx context.Context, params *db.JobSearchParams
 		return []*types.Job{}, "", nil
 	}
 
-	// Keep TimeStart/TimeEnd as StartAfter/EndAt cursors rather than Where range
-	// filters because Firestore index merging only supports equality filters plus
-	// an OrderBy clause. For PageToken, pass a DocumentSnapshot to StartAfter so
-	// the Firestore client implicitly appends __name__ DESC for same-timestamp
-	// tie-breaking without requiring a second OrderBy clause (which would reject
-	// the one-value TimeStart/TimeEnd cursors).
-	q = q.OrderBy(KEY_CREATED, fs.Desc)
-	if bounds.UseCursor {
-		snap, err := d.client.Get(ctx, d.jobs().Doc(bounds.CursorID), DEFAULT_ATTEMPTS, GET_SINGLE_TIMEOUT)
-		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
-			return nil, "", fmt.Errorf("%w: cursor job %q not found", db.ErrInvalidPageToken, bounds.CursorID)
-		} else if err != nil {
-			return nil, "", err
-		}
-		q = q.StartAfter(snap)
-		terms = append(terms, fmt.Sprintf("After (%s, %s)", bounds.CursorCreated, bounds.CursorID))
-	} else if bounds.HasEnd {
-		// Descending scan: StartAfter(TimeEnd) begins strictly before TimeEnd.
-		q = q.StartAfter(bounds.TimeEnd)
-		terms = append(terms, fmt.Sprintf("Created < %s", bounds.TimeEnd))
-	}
-	if bounds.HasStart {
-		// Descending scan: EndAt(TimeStart) stops inclusively at TimeStart.
-		q = q.EndAt(bounds.TimeStart)
-		terms = append(terms, fmt.Sprintf("Created >= %s", bounds.TimeStart))
+	q, terms, err = d.applySearchBounds(ctx, d.jobs(), "job", q, bounds, terms)
+	if err != nil {
+		return nil, "", err
 	}
 	if bounds.Limit > 0 {
 		// Fetch one extra result to find out whether there is another page.
@@ -352,7 +330,9 @@ func (d *firestoreDB) SearchJobs(ctx context.Context, params *db.JobSearchParams
 		if err := doc.DataTo(&job); err != nil {
 			return err
 		}
-		results = append(results, &job)
+		if db.MatchJob(&job, params) {
+			results = append(results, &job)
+		}
 		if bounds.Limit > 0 && len(results) > bounds.Limit {
 			return db.ErrDoneSearching
 		}

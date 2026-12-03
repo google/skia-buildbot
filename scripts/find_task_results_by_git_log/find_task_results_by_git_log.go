@@ -82,7 +82,7 @@ func main() {
 	fmt.Println(fmt.Sprintf("Found %d commits", len(commits)))
 	noIssue := ""
 	for _, commit := range commits {
-		tasks, err := d.SearchTasks(ctx, &db.TaskSearchParams{
+		tasks, _, err := d.SearchTasks(ctx, &db.TaskSearchParams{
 			Name:     task,
 			Repo:     repo,
 			Revision: &commit.Hash,

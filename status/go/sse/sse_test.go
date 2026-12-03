@@ -588,7 +588,7 @@ func TestSendUpdate_CombinesCachedAndUncachedTasks(t *testing.T) {
 				},
 			},
 		},
-	}, nil)
+	}, "", nil)
 
 	rpcCommits := []*rpc.LongCommit{
 		{Hash: c1, Timestamp: timestamppb.New(time.Now().Add(-8 * time.Minute)), IsAncestorOf: []string{"main"}},
@@ -1719,7 +1719,7 @@ func TestOutOfWindowCommitsCache_ReusedAcrossReconnectsAndComments(t *testing.T)
 	// comment updates, and client reconnects.
 	tc.mockDB.On("SearchTasks", mock.Anything, mock.MatchedBy(func(p *db.TaskSearchParams) bool {
 		return p.Repo != nil && *p.Repo == "https://repo.git" && p.BlamelistContains != nil && *p.BlamelistContains == c0
-	})).Return([]*types.Task{outOfWindowTask}, nil).Once()
+	})).Return([]*types.Task{outOfWindowTask}, "", nil).Once()
 
 	// 1. Connect a cursor client viewing out-of-window c0.
 	clientCtx1, clientCancel1 := context.WithCancel(tc.ctx)
@@ -1828,8 +1828,8 @@ func TestOutOfWindowCommitsCache_InvalidatedOnBroadcastTasks(t *testing.T) {
 	updatedTask := initialTask.Copy()
 	updatedTask.Status = types.TASK_STATUS_FAILURE
 
-	tc.mockDB.On("SearchTasks", mock.Anything, mock.Anything).Return([]*types.Task{initialTask}, nil).Once()
-	tc.mockDB.On("SearchTasks", mock.Anything, mock.Anything).Return([]*types.Task{updatedTask}, nil).Once()
+	tc.mockDB.On("SearchTasks", mock.Anything, mock.Anything).Return([]*types.Task{initialTask}, "", nil).Once()
+	tc.mockDB.On("SearchTasks", mock.Anything, mock.Anything).Return([]*types.Task{updatedTask}, "", nil).Once()
 
 	var buf bytes.Buffer
 	client := &clientStream{

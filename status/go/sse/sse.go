@@ -990,7 +990,8 @@ func getTasksForCommits(ctx context.Context, w window.Window, tCache cache.TaskC
 						TimeStart:         &timestamp,
 						Limit:             &resultsLimit,
 					}
-					return tsDB.SearchTasks(ctx, params)
+					tasks, _, err := tsDB.SearchTasks(ctx, params)
+					return tasks, err
 				})
 				if err != nil {
 					return err

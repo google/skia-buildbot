@@ -84,7 +84,7 @@ func (c *TaskSchedulerClient) SearchTasksHandler(ctx context.Context, req mcp.Ca
 		TimeEnd:   endTime,
 		Limit:     &limit,
 	}
-	tasks, err := c.db.SearchTasks(ctx, searchParams)
+	tasks, _, err := c.db.SearchTasks(ctx, searchParams)
 
 	if err != nil {
 		return nil, skerr.Wrap(err)
@@ -143,7 +143,7 @@ func (c *TaskSchedulerClient) GetTaskHealthReportHandler(ctx context.Context, re
 		if taskName != "" {
 			params.Name = &taskName
 		}
-		tasks, err := c.db.SearchTasks(ctx, params)
+		tasks, _, err := c.db.SearchTasks(ctx, params)
 		if err != nil {
 			return nil, err
 		}

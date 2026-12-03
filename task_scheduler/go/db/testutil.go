@@ -776,18 +776,47 @@ func TestTaskDBSearch(t sktest.TestingT, db TaskDB) {
 	t6 := makeTask()
 	t6.Attempt = 2
 
-	require.NoError(t, db.PutTasks(ctx, []*types.Task{t1, t2, t3, t4, t5, t6}))
+	// Older than 24h before tStart, with empty Revision.
+	tOld := types.MakeTestTask(tStart.Add(-48*time.Hour), []string{"oldcommit"})
+	tOld.Id = uuid.New().String()
+	tOld.Name = "old-task"
+	tOld.Repo = "repo1"
+	tOld.Revision = ""
+	tOld.Status = types.TASK_STATUS_PENDING
 
-	ctx = now.TimeTravelingContext(ctx, tCurrent).Context
+	// Two tasks with identical Created timestamp to test tie-breaking pagination.
+	sameTs := tCurrent.Add(10 * time.Second)
+	tSameA := types.MakeTestTask(sameTs, []string{"shared-commit"})
+	tSameA.Id = "same-ts-a"
+	tSameA.Name = "same-ts-task"
+	tSameA.Repo = "repo1"
+	tSameA.Revision = "same-rev"
+	tSameA.Status = types.TASK_STATUS_SUCCESS
+
+	tSameB := types.MakeTestTask(sameTs, []string{"shared-commit"})
+	tSameB.Id = "same-ts-b"
+	tSameB.Name = "same-ts-task"
+	tSameB.Repo = "repo1"
+	tSameB.Revision = "same-rev"
+	tSameB.Status = types.TASK_STATUS_SUCCESS
+
+	require.NoError(t, db.PutTasks(ctx, []*types.Task{tOld, t1, t2, t3, t4, t5, t6, tSameA, tSameB}))
+
+	ctx = now.TimeTravelingContext(ctx, sameTs.Add(time.Minute)).Context
 
 	test := func(params *TaskSearchParams, expect ...*types.Task) {
-		actual, err := db.SearchTasks(ctx, params)
+		actual, _, err := db.SearchTasks(ctx, params)
 		require.NoError(t, err)
-		sort.Sort(types.TaskSlice(expect))
-		sort.Sort(types.TaskSlice(actual))
+		if len(expect) == 0 {
+			require.Empty(t, actual)
+			return
+		}
 		require.Equal(t, expect, actual)
 	}
 	i := func(v int64) *int64 {
+		return &v
+	}
+	n := func(v int) *int {
 		return &v
 	}
 	s := func(v string) *string {
@@ -806,7 +835,7 @@ func TestTaskDBSearch(t sktest.TestingT, db TaskDB) {
 		Issue:     s("12345"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, t1, t2)
+	}, t2, t1)
 	test(&TaskSearchParams{
 		Patchset:  s("2"),
 		TimeStart: &tStart,
@@ -817,12 +846,12 @@ func TestTaskDBSearch(t sktest.TestingT, db TaskDB) {
 		Status:    &st,
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, t1, t5)
+	}, t5, t1)
 	test(&TaskSearchParams{
 		Revision:  s("def456"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, t2, t3)
+	}, t3, t2)
 	test(&TaskSearchParams{
 		Repo:      s("repo2"),
 		TimeStart: &tStart,
@@ -833,13 +862,13 @@ func TestTaskDBSearch(t sktest.TestingT, db TaskDB) {
 		Issue:     s("12345"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, t1, t2)
+	}, t2, t1)
 	test(&TaskSearchParams{
 		Repo:      s(t1.Repo),
 		Issue:     s("12345"),
 		TimeStart: ts(tStart),
 		TimeEnd:   ts(tCurrent.Add(time.Second)),
-	}, t1, t2)
+	}, t2, t1)
 	test(&TaskSearchParams{
 		Repo:      s(t1.Repo),
 		Issue:     s("12345"),
@@ -861,16 +890,183 @@ func TestTaskDBSearch(t sktest.TestingT, db TaskDB) {
 		Name:      s("my-task"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, t1, t2, t3, t4, t6)
-	// Use the default time window if none is provided.
+	}, t6, t4, t3, t2, t1)
+	// Exact TimeStart inclusive and TimeEnd exclusive boundaries.
+	test(&TaskSearchParams{
+		Name:      s("my-task"),
+		TimeStart: ts(t2.Created),
+		TimeEnd:   ts(t4.Created),
+	}, t3, t2)
+	// Empty interval [TimeStart, TimeEnd) where TimeStart >= TimeEnd.
+	test(&TaskSearchParams{
+		Name:      s("my-task"),
+		TimeStart: ts(t3.Created),
+		TimeEnd:   ts(t3.Created),
+	})
+	// Omitted time bounds are unbounded (find tasks older than 24h and Revision == "").
+	test(&TaskSearchParams{
+		Name: s("old-task"),
+	}, tOld)
+	test(&TaskSearchParams{
+		Revision: s(""),
+	}, tOld)
 	test(&TaskSearchParams{
 		Name: s("my-task"),
-	}, t1, t2, t3, t4, t6)
+	}, t6, t4, t3, t2, t1)
+	// Multi-equality combination without time bounds.
+	test(&TaskSearchParams{
+		Repo:     s("repo1"),
+		Name:     s("my-task"),
+		Revision: s("def456"),
+		Status:   &st,
+	})
+	stSuccess := types.TASK_STATUS_SUCCESS
+	test(&TaskSearchParams{
+		Repo:     s("repo1"),
+		Name:     s("my-task"),
+		Revision: s("def456"),
+		Status:   &stSuccess,
+	}, t3)
+
+	// BlamelistContains alone, combined with additional filters + Limit (verifying
+	// Limit does not prematurely truncate before post-filtering), and empty string.
 	test(&TaskSearchParams{
 		BlamelistContains: s("abc123"),
 		TimeStart:         &tStart,
 		TimeEnd:           &tCurrent,
-	}, t1, t2, t3, t4, t5, t6)
+	}, t6, t5, t4, t3, t2, t1)
+	test(&TaskSearchParams{
+		BlamelistContains: s("abc123"),
+		Repo:              s("repo2"),
+		Limit:             n(1),
+	}, t5)
+	test(&TaskSearchParams{
+		BlamelistContains: s("oldcommit"),
+	}, tOld)
+	test(&TaskSearchParams{
+		BlamelistContains: s(""),
+	})
+	// Pagination with BlamelistContains across identical Created timestamps,
+	// following the returned tokens.
+	page, token, err := db.SearchTasks(ctx, &TaskSearchParams{
+		BlamelistContains: s("shared-commit"),
+		Repo:              s("repo1"),
+		Limit:             n(1),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Task{tSameB}, page)
+	require.Equal(t, encodePageToken(tSameB.Created, tSameB.Id), token)
+	page, token, err = db.SearchTasks(ctx, &TaskSearchParams{
+		BlamelistContains: s("shared-commit"),
+		Repo:              s("repo1"),
+		Limit:             n(1),
+		PageToken:         token,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Task{tSameA}, page)
+	require.Empty(t, token)
+	test(&TaskSearchParams{
+		BlamelistContains: s("shared-commit"),
+		Repo:              s("repo1"),
+		Limit:             n(1),
+		PageToken:         encodePageToken(tSameA.Created, tSameA.Id),
+	})
+
+	// Pagination across distinct timestamps, following the returned tokens.
+	// The token is empty on the last page.
+	page, token, err = db.SearchTasks(ctx, &TaskSearchParams{
+		Name:  s("my-task"),
+		Limit: n(2),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Task{t6, t4}, page)
+	require.Equal(t, encodePageToken(t4.Created, t4.Id), token)
+	page, token, err = db.SearchTasks(ctx, &TaskSearchParams{
+		Name:      s("my-task"),
+		Limit:     n(2),
+		PageToken: token,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Task{t3, t2}, page)
+	require.Equal(t, encodePageToken(t2.Created, t2.Id), token)
+	page, token, err = db.SearchTasks(ctx, &TaskSearchParams{
+		Name:      s("my-task"),
+		Limit:     n(2),
+		PageToken: token,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Task{t1}, page)
+	require.Empty(t, token)
+	test(&TaskSearchParams{
+		Name:      s("my-task"),
+		Limit:     n(2),
+		PageToken: encodePageToken(t1.Created, t1.Id),
+	})
+
+	// Pagination across identical Created timestamps (Id descending tie-breaker),
+	// including with TimeStart inclusive on the exact shared timestamp.
+	test(&TaskSearchParams{
+		Name:      s("same-ts-task"),
+		TimeStart: ts(sameTs),
+		Limit:     n(1),
+	}, tSameB)
+	test(&TaskSearchParams{
+		Name:      s("same-ts-task"),
+		TimeStart: ts(sameTs),
+		Limit:     n(1),
+		PageToken: encodePageToken(tSameB.Created, tSameB.Id),
+	}, tSameA)
+	test(&TaskSearchParams{
+		Name:      s("same-ts-task"),
+		TimeStart: ts(sameTs),
+		Limit:     n(1),
+		PageToken: encodePageToken(tSameA.Created, tSameA.Id),
+	})
+	// TimeEnd exclusive excludes both tasks at sameTs.
+	test(&TaskSearchParams{
+		Name:    s("same-ts-task"),
+		TimeEnd: ts(sameTs),
+	})
+
+	// Limit of 0 returns all matching tasks.
+	test(&TaskSearchParams{
+		Repo:  s("repo1"),
+		Limit: n(0),
+	}, tSameB, tSameA, t6, t4, t3, t2, t1, tOld)
+
+	// Invalid page token returns ErrInvalidPageToken.
+	_, _, err = db.SearchTasks(ctx, &TaskSearchParams{
+		PageToken: "not-a-valid-token!!!",
+	})
+	require.ErrorIs(t, err, ErrInvalidPageToken)
+
+	// Cursor before TimeStart returns empty without error.
+	test(&TaskSearchParams{
+		Name:      s("my-task"),
+		TimeStart: ts(t2.Created),
+		PageToken: encodePageToken(t1.Created, t1.Id),
+	})
+
+	// Cursor at or after TimeEnd falls back to starting just before TimeEnd.
+	test(&TaskSearchParams{
+		Name:      s("my-task"),
+		TimeStart: &tStart,
+		TimeEnd:   ts(t3.Created),
+		PageToken: encodePageToken(t4.Created, t4.Id),
+	}, t2, t1)
+	test(&TaskSearchParams{
+		Name:      s("my-task"),
+		TimeStart: &tStart,
+		TimeEnd:   ts(t3.Created),
+		PageToken: encodePageToken(t3.Created, t3.Id),
+	}, t2, t1)
+
+	// Well-formed page token referencing a nonexistent task ID returns ErrInvalidPageToken.
+	_, _, err = db.SearchTasks(ctx, &TaskSearchParams{
+		Name:      s("my-task"),
+		PageToken: encodePageToken(t3.Created, "nonexistent-task-id"),
+	})
+	require.ErrorIs(t, err, ErrInvalidPageToken)
 }
 
 // TestJobDB performs basic tests on an implementation of JobDB.

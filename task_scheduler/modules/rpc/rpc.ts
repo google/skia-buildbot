@@ -259,6 +259,7 @@ export interface SearchTasksRequest {
   hasTimeStart: boolean;
   timeEnd?: string;
   hasTimeEnd: boolean;
+  pageToken: string;
 }
 
 interface SearchTasksRequestJSON {
@@ -280,6 +281,7 @@ interface SearchTasksRequestJSON {
   has_time_start?: boolean;
   time_end?: string;
   has_time_end?: boolean;
+  page_token?: string;
 }
 
 const SearchTasksRequestToJSON = (m: SearchTasksRequest): SearchTasksRequestJSON => {
@@ -302,20 +304,24 @@ const SearchTasksRequestToJSON = (m: SearchTasksRequest): SearchTasksRequestJSON
     has_time_start: m.hasTimeStart,
     time_end: m.timeEnd,
     has_time_end: m.hasTimeEnd,
+    page_token: m.pageToken,
   };
 };
 
 export interface SearchTasksResponse {
   tasks?: Task[];
+  nextPageToken: string;
 }
 
 interface SearchTasksResponseJSON {
   tasks?: TaskJSON[];
+  next_page_token?: string;
 }
 
 const JSONToSearchTasksResponse = (m: SearchTasksResponseJSON): SearchTasksResponse => {
   return {
     tasks: m.tasks && m.tasks.map(JSONToTask),
+    nextPageToken: m.next_page_token || "",
   };
 };
 

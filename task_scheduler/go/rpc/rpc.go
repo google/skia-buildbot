@@ -36,8 +36,24 @@ import (
 //go:generate bazelisk run --config=mayberemote //:protoc -- --twirp_typescript_out=../../modules/rpc ./rpc.proto
 
 const (
-	searchJobsTimeout = 30 * time.Second
+	searchTimeout = 30 * time.Second
 )
+
+// searchPage runs the given search with a deadline and converts any error into
+// a Twirp error.
+func searchPage[T any](ctx context.Context, kind string, search func(context.Context) ([]T, string, error)) ([]T, string, error) {
+	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
+	defer cancel()
+	results, nextPageToken, err := search(searchCtx)
+	if err != nil {
+		if errors.Is(err, db.ErrInvalidPageToken) {
+			return nil, "", twirp.InvalidArgumentError("page_token", err.Error())
+		}
+		sklog.Error(err)
+		return nil, "", twirp.InternalError(fmt.Sprintf("Failed to search %s", kind))
+	}
+	return results, nextPageToken, nil
+}
 
 // NewTaskSchedulerServer creates and returns a Twirp HTTP server.
 func NewTaskSchedulerServer(ctx context.Context, db db.DB, repos repograph.Map, skipTasks *skip_tasks.DB, taskCfgCache task_cfg_cache.TaskCfgCache, taskExecs types.TaskExecutors, plogin alogin.Login) http.Handler {
@@ -251,16 +267,11 @@ func (s *taskSchedulerServiceImpl) SearchJobs(ctx context.Context, req *SearchJo
 		params.TimeStart = timePtr(req.TimeStart.AsTime())
 	}
 	params.PageToken = req.PageToken
-
-	searchCtx, cancel := context.WithTimeout(ctx, searchJobsTimeout)
-	defer cancel()
-	results, nextPageToken, err := s.db.SearchJobs(searchCtx, params)
+	results, nextPageToken, err := searchPage(ctx, "jobs", func(ctx context.Context) ([]*types.Job, string, error) {
+		return s.db.SearchJobs(ctx, params)
+	})
 	if err != nil {
-		if errors.Is(err, db.ErrInvalidPageToken) {
-			return nil, twirp.InvalidArgumentError("page_token", err.Error())
-		}
-		sklog.Error(err)
-		return nil, twirp.InternalError("Failed to search jobs")
+		return nil, err
 	}
 	jobs, err := convertJobs(results)
 	if err != nil {
@@ -362,18 +373,20 @@ func (s *taskSchedulerServiceImpl) SearchTasks(ctx context.Context, req *SearchT
 	if req.HasTimeStart {
 		params.TimeStart = timePtr(req.TimeStart.AsTime())
 	}
-
-	results, err := s.db.SearchTasks(ctx, params)
+	params.PageToken = req.PageToken
+	results, nextPageToken, err := searchPage(ctx, "tasks", func(ctx context.Context) ([]*types.Task, string, error) {
+		return s.db.SearchTasks(ctx, params)
+	})
 	if err != nil {
-		sklog.Error(err)
-		return nil, twirp.InternalError("Failed to search jobs")
+		return nil, err
 	}
 	tasks, err := convertTasks(results)
 	if err != nil {
 		return nil, err
 	}
 	return &SearchTasksResponse{
-		Tasks: tasks,
+		Tasks:         tasks,
+		NextPageToken: nextPageToken,
 	}, nil
 }
 

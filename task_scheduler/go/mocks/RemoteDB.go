@@ -414,7 +414,7 @@ func (_m *RemoteDB) SearchJobs(_a0 context.Context, _a1 *db.JobSearchParams) ([]
 }
 
 // SearchTasks provides a mock function with given fields: _a0, _a1
-func (_m *RemoteDB) SearchTasks(_a0 context.Context, _a1 *db.TaskSearchParams) ([]*types.Task, error) {
+func (_m *RemoteDB) SearchTasks(_a0 context.Context, _a1 *db.TaskSearchParams) ([]*types.Task, string, error) {
 	ret := _m.Called(_a0, _a1)
 
 	if len(ret) == 0 {
@@ -422,8 +422,9 @@ func (_m *RemoteDB) SearchTasks(_a0 context.Context, _a1 *db.TaskSearchParams) (
 	}
 
 	var r0 []*types.Task
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, *db.TaskSearchParams) ([]*types.Task, error)); ok {
+	var r1 string
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, *db.TaskSearchParams) ([]*types.Task, string, error)); ok {
 		return rf(_a0, _a1)
 	}
 	if rf, ok := ret.Get(0).(func(context.Context, *db.TaskSearchParams) []*types.Task); ok {
@@ -434,13 +435,19 @@ func (_m *RemoteDB) SearchTasks(_a0 context.Context, _a1 *db.TaskSearchParams) (
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, *db.TaskSearchParams) error); ok {
+	if rf, ok := ret.Get(1).(func(context.Context, *db.TaskSearchParams) string); ok {
 		r1 = rf(_a0, _a1)
 	} else {
-		r1 = ret.Error(1)
+		r1 = ret.Get(1).(string)
 	}
 
-	return r0, r1
+	if rf, ok := ret.Get(2).(func(context.Context, *db.TaskSearchParams) error); ok {
+		r2 = rf(_a0, _a1)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
 }
 
 // NewRemoteDB creates a new instance of RemoteDB. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
