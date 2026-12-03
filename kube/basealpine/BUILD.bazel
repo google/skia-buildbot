@@ -6,6 +6,8 @@ apko_image(
     config = "basealpine.yaml",
     contents = "@basealpine-apk-install//:contents",
     tag = "basealpine:latest",
+    # Exclude from //...; Alpine may remove pinned APK versions at any time.
+    tags = ["manual"],
 )
 
 apko_lock(
@@ -21,6 +23,8 @@ skia_app_container(
     create_skia_user = True,
     dirs = {},
     repository = "skia-public/basealpine",
+    # Exclude from //...; Alpine may remove pinned APK versions at any time.
+    tags = ["manual"],
     visibility = ["//visibility:public"],
 )
 
@@ -29,6 +33,8 @@ apko_image(
     config = "basealpine-with-git.yaml",
     contents = "@basealpine-with-git-apk-install//:contents",
     tag = "basealpine-with-git:latest",
+    # Exclude from //...; Alpine may remove pinned APK versions at any time.
+    tags = ["manual"],
 )
 
 apko_lock(
@@ -44,5 +50,7 @@ skia_app_container(
     create_skia_user = True,
     dirs = {},
     repository = "skia-public/basealpine-with-git",
+    # Exclude from //...; Alpine may remove pinned APK versions at any time.
+    tags = ["manual"],
     visibility = ["//visibility:public"],
 )

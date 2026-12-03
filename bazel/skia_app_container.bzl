@@ -28,7 +28,8 @@ def skia_app_container(
         owners = None,
         workdir = None,
         visibility = None,
-        ca_certs = False):
+        ca_certs = False,
+        tags = None):
     """Builds a Docker container for a Skia app, and generates a target to push it to GCR.
 
     This macro produces the following:
@@ -113,6 +114,7 @@ def skia_app_container(
       workdir: Optional. Default working directory within the image.
       visibility: Optional. Visibility of the default rule.
       ca_certs: Whether or not to include the ca-certificates package contents.
+      tags: Optional. List of Bazel tags forwarded to generated targets (e.g. ["manual"]).
     """
 
     if type(entrypoint) == "string":
@@ -144,6 +146,7 @@ def skia_app_container(
                 package_dir = fixed_dir,
                 mode = mode,
                 owner = owner,
+                tags = tags,
             )
 
     if empty_dirs:
@@ -154,6 +157,7 @@ def skia_app_container(
             name = pkg_tar_name,
             empty_dirs = empty_dirs.keys(),
             modes = empty_dirs,
+            tags = tags,
         )
 
     if create_skia_user:
@@ -173,6 +177,7 @@ def skia_app_container(
                     gid = ROOT_GID,
                 ),
             ],
+            tags = tags,
         )
 
         create_passwd_name = name + "_create_passwd"
@@ -197,6 +202,7 @@ def skia_app_container(
                     username = ROOT_USERNAME,
                 ),
             ],
+            tags = tags,
         )
 
         create_groups_name = name + "_groups"
@@ -209,6 +215,7 @@ def skia_app_container(
                     gid = SKIA_GID,
                 ),
             ],
+            tags = tags,
         )
 
     if ca_certs:
@@ -216,6 +223,7 @@ def skia_app_container(
         cacerts(
             name = ca_certs_name,
             package = "@ca-certificates//:data.tar.xz",
+            tags = tags,
         )
         pkg_tars.append(":" + ca_certs_name)
 
@@ -239,6 +247,7 @@ def skia_app_container(
         env = env,
         workdir = workdir,
         visibility = image_visibility,
+        tags = tags,
     )
 
     # Add owners fixup layers if necessary.
@@ -251,6 +260,7 @@ def skia_app_container(
                 empty_dirs = layer.paths,
                 owner = layer.owner,
                 mode = "0755",
+                tags = tags,
             )
             oci_image(
                 name = fixup_layer_name,
@@ -258,6 +268,7 @@ def skia_app_container(
                 entrypoint = entrypoint,
                 user = default_user,
                 tars = [tar_name],
+                tags = tags,
             )
             image_name = fixup_layer_name
 
@@ -271,6 +282,7 @@ def skia_app_container(
             env = env,
             workdir = workdir,
             visibility = visibility,
+            tags = tags,
         )
         image_name = ":" + rule_name
 
@@ -279,6 +291,7 @@ def skia_app_container(
         image = image_name,
         repo_tags = ["gcr.io/" + repository + ":latest"],
         visibility = image_visibility,
+        tags = tags,
     )
 
     oci_push(
@@ -287,4 +300,5 @@ def skia_app_container(
         repository = "gcr.io/" + repository,
         remote_tags = ["latest"],
         visibility = image_visibility,
+        tags = tags,
     )
