@@ -400,16 +400,43 @@ func (d *InMemoryJobDB) watchModifiedData(mod <-chan []*types.Job) {
 }
 
 // SearchJobs implements db.JobReader.
-func (d *InMemoryJobDB) SearchJobs(ctx context.Context, params *db.JobSearchParams) ([]*types.Job, error) {
+func (d *InMemoryJobDB) SearchJobs(ctx context.Context, params *db.JobSearchParams) ([]*types.Job, string, error) {
 	d.jobsMtx.RLock()
 	defer d.jobsMtx.RUnlock()
-	rv := []*types.Job{}
-	for _, job := range d.jobs {
-		if db.MatchJob(job, params) {
-			rv = append(rv, job.Copy())
+
+	bounds, err := db.ResolveSearchBounds(params.TimeStart, params.TimeEnd, params.PageToken, params.Limit)
+	if err != nil {
+		return nil, "", err
+	}
+	if bounds.Empty {
+		return []*types.Job{}, "", nil
+	}
+	if bounds.UseCursor {
+		if _, ok := d.jobs[bounds.CursorID]; !ok {
+			return nil, "", fmt.Errorf("%w: cursor job %q not found", db.ErrInvalidPageToken, bounds.CursorID)
 		}
 	}
-	return rv, nil
+
+	rv := []*types.Job{}
+	for _, job := range d.jobs {
+		if !db.MatchJob(job, params) {
+			continue
+		}
+		if bounds.UseCursor && (job.Created.After(bounds.CursorCreated) || (job.Created.Equal(bounds.CursorCreated) && job.Id >= bounds.CursorID)) {
+			continue
+		}
+		rv = append(rv, job.Copy())
+	}
+	sort.Slice(rv, func(i, j int) bool {
+		if !rv[i].Created.Equal(rv[j].Created) {
+			return rv[i].Created.After(rv[j].Created)
+		}
+		return rv[i].Id > rv[j].Id
+	})
+	rv, nextPageToken := db.PaginateSearchResults(rv, bounds.Limit, func(job *types.Job) (time.Time, string) {
+		return job.Created, job.Id
+	})
+	return rv, nextPageToken, nil
 }
 
 // NewInMemoryJobDB returns an extremely simple, inefficient, in-memory JobDB

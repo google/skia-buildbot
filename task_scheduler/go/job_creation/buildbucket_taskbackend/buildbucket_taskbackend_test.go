@@ -120,7 +120,7 @@ func TestTaskBackend_RunTask_Success(t *testing.T) {
 	ctx, tb, d, bb := setup(t)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, nil)
+	}).Return(nil, "", nil)
 	bb.On("GetBuild", testutils.AnyContext, fakeBuildIdInt).Return(fakeBuild(), nil)
 	expectedJob := makeJob(ctx)
 	d.On("PutJob", testutils.AnyContext, expectedJob).Return(nil)
@@ -154,7 +154,7 @@ func TestTaskBackend_RunTask_Duplicate(t *testing.T) {
 	expectedJob := makeJob(ctx)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return([]*types.Job{expectedJob}, nil)
+	}).Return([]*types.Job{expectedJob}, "", nil)
 	resp, err := tb.RunTask(ctx, fakeRunTaskRequest())
 	require.NoError(t, err)
 	require.Equal(t, &buildbucketpb.RunTaskResponse{
@@ -169,7 +169,7 @@ func TestTaskBackend_RunTask_MultipleDuplicates_UseFirst(t *testing.T) {
 	otherJob.Id = "not this one"
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return([]*types.Job{expectedJob, otherJob}, nil)
+	}).Return([]*types.Job{expectedJob, otherJob}, "", nil)
 	resp, err := tb.RunTask(ctx, fakeRunTaskRequest())
 	require.NoError(t, err)
 	require.Equal(t, &buildbucketpb.RunTaskResponse{
@@ -182,7 +182,7 @@ func TestTaskBackend_RunTask_FailedSearchingJobs(t *testing.T) {
 	req := fakeRunTaskRequest()
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, errors.New("can't find the jobs!"))
+	}).Return(nil, "", errors.New("can't find the jobs!"))
 	resp, err := tb.RunTask(ctx, req)
 	require.ErrorContains(t, err, "failed looking for duplicate jobs")
 	require.Nil(t, resp)
@@ -192,7 +192,7 @@ func TestTaskBackend_RunTask_GetBuildFailed(t *testing.T) {
 	ctx, tb, d, bb := setup(t)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, nil)
+	}).Return(nil, "", nil)
 	bb.On("GetBuild", testutils.AnyContext, fakeBuildIdInt).Return(nil, errors.New("can't find the build!"))
 	req := fakeRunTaskRequest()
 	resp, err := tb.RunTask(ctx, req)
@@ -204,7 +204,7 @@ func TestTaskBackend_RunTask_NoBuilder(t *testing.T) {
 	ctx, tb, d, bb := setup(t)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, nil)
+	}).Return(nil, "", nil)
 	build := fakeBuild()
 	build.Builder = nil
 	bb.On("GetBuild", testutils.AnyContext, fakeBuildIdInt).Return(build, nil)
@@ -218,7 +218,7 @@ func TestTaskBackend_RunTask_NoGerritChanges(t *testing.T) {
 	ctx, tb, d, bb := setup(t)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, nil)
+	}).Return(nil, "", nil)
 	build := fakeBuild()
 	build.Input.GerritChanges = nil
 	bb.On("GetBuild", testutils.AnyContext, fakeBuildIdInt).Return(build, nil)
@@ -232,7 +232,7 @@ func TestTaskBackend_RunTask_UnknownPatchProject(t *testing.T) {
 	ctx, tb, d, bb := setup(t)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, nil)
+	}).Return(nil, "", nil)
 	build := fakeBuild()
 	build.Input.GerritChanges[0].Project = "bogus project"
 	bb.On("GetBuild", testutils.AnyContext, fakeBuildIdInt).Return(build, nil)
@@ -246,7 +246,7 @@ func TestTaskBackend_RunTask_FailedDBInsert(t *testing.T) {
 	ctx, tb, d, bb := setup(t)
 	d.On("SearchJobs", testutils.AnyContext, &db.JobSearchParams{
 		BuildbucketBuildID: &fakeBuildIdInt,
-	}).Return(nil, nil)
+	}).Return(nil, "", nil)
 	bb.On("GetBuild", testutils.AnyContext, fakeBuildIdInt).Return(fakeBuild(), nil)
 	expectedJob := makeJob(ctx)
 	d.On("PutJob", testutils.AnyContext, expectedJob).Return(errors.New("db failed"))

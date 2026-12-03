@@ -59,8 +59,10 @@ export class FakeTaskSchedulerService implements TaskSchedulerService {
 
   private skipRules = [skipRule1, skipRule2, skipRule3];
 
+  public searchPageSize: number = 100;
+
   triggerJobs(triggerJobsRequest: TriggerJobsRequest): Promise<TriggerJobsResponse> {
-    const ids = triggerJobsRequest.jobs!.map((job) => `${this.jobID++}`);
+    const ids = triggerJobsRequest.jobs!.map((_job) => `${this.jobID++}`);
     return Promise.resolve({
       jobIds: ids,
     });
@@ -118,9 +120,14 @@ export class FakeTaskSchedulerService implements TaskSchedulerService {
       }
       return true;
     });
-    console.log(results);
+    const offset = req.pageToken ? parseInt(req.pageToken, 10) : 0;
+    const page = results.slice(offset, offset + this.searchPageSize);
+    const nextOffset = offset + page.length;
+    const nextPageToken = nextOffset < results.length ? `${nextOffset}` : '';
+    console.log(page);
     return Promise.resolve({
-      jobs: results,
+      jobs: page,
+      nextPageToken: nextPageToken,
     });
   }
 
@@ -130,14 +137,14 @@ export class FakeTaskSchedulerService implements TaskSchedulerService {
     });
   }
 
-  searchTasks(searchTasksRequest: SearchTasksRequest): Promise<SearchTasksResponse> {
+  searchTasks(_searchTasksRequest: SearchTasksRequest): Promise<SearchTasksResponse> {
     return new Promise((_, reject) => {
       reject('not implemented');
     });
   }
 
   getSkipTaskRules(
-    getSkipTaskRulesRequest: GetSkipTaskRulesRequest
+    _getSkipTaskRulesRequest: GetSkipTaskRulesRequest
   ): Promise<GetSkipTaskRulesResponse> {
     return Promise.resolve({ rules: this.skipRules.slice() });
   }

@@ -63,7 +63,7 @@ func (tb *TaskBackend) RunTask(ctx context.Context, req *buildbucketpb.RunTaskRe
 	}
 
 	// Look for any Jobs which we might have already created for this Build.
-	duplicates, err := tb.db.SearchJobs(ctx, &db.JobSearchParams{
+	duplicates, _, err := tb.db.SearchJobs(ctx, &db.JobSearchParams{
 		BuildbucketBuildID: &buildId,
 	})
 	if err != nil {

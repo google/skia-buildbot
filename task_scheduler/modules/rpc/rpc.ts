@@ -139,6 +139,7 @@ export interface SearchJobsRequest {
   hasTimeStart: boolean;
   timeEnd?: string;
   hasTimeEnd: boolean;
+  pageToken: string;
 }
 
 interface SearchJobsRequestJSON {
@@ -162,6 +163,7 @@ interface SearchJobsRequestJSON {
   has_time_start?: boolean;
   time_end?: string;
   has_time_end?: boolean;
+  page_token?: string;
 }
 
 const SearchJobsRequestToJSON = (m: SearchJobsRequest): SearchJobsRequestJSON => {
@@ -186,20 +188,24 @@ const SearchJobsRequestToJSON = (m: SearchJobsRequest): SearchJobsRequestJSON =>
     has_time_start: m.hasTimeStart,
     time_end: m.timeEnd,
     has_time_end: m.hasTimeEnd,
+    page_token: m.pageToken,
   };
 };
 
 export interface SearchJobsResponse {
   jobs?: Job[];
+  nextPageToken: string;
 }
 
 interface SearchJobsResponseJSON {
   jobs?: JobJSON[];
+  next_page_token?: string;
 }
 
 const JSONToSearchJobsResponse = (m: SearchJobsResponseJSON): SearchJobsResponse => {
   return {
     jobs: m.jobs && m.jobs.map(JSONToJob),
+    nextPageToken: m.next_page_token || "",
   };
 };
 

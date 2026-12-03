@@ -1111,18 +1111,47 @@ func TestJobDBSearch(t sktest.TestingT, db JobDB) {
 	j5.Revision = "bbad"
 	j5.Status = types.JOB_STATUS_FAILURE
 
-	require.NoError(t, db.PutJobs(ctx, []*types.Job{j1, j2, j3, j4, j5}))
+	// Older than 24h before tStart, with empty Revision.
+	jOld := types.MakeTestJob(tStart.Add(-48 * time.Hour))
+	jOld.Id = uuid.New().String()
+	jOld.Name = "old-job"
+	jOld.Repo = "repo1"
+	jOld.Revision = ""
+	jOld.Status = types.JOB_STATUS_REQUESTED
 
-	ctx = now.TimeTravelingContext(ctx, tCurrent).Context
+	// Two jobs with identical Created timestamp to test tie-breaking pagination.
+	sameTs := tCurrent.Add(10 * time.Second)
+	jSameA := types.MakeTestJob(sameTs)
+	jSameA.Id = "same-ts-a"
+	jSameA.Name = "same-ts-job"
+	jSameA.Repo = "repo1"
+	jSameA.Revision = "same-rev"
+	jSameA.Status = types.JOB_STATUS_SUCCESS
+
+	jSameB := types.MakeTestJob(sameTs)
+	jSameB.Id = "same-ts-b"
+	jSameB.Name = "same-ts-job"
+	jSameB.Repo = "repo1"
+	jSameB.Revision = "same-rev"
+	jSameB.Status = types.JOB_STATUS_SUCCESS
+
+	require.NoError(t, db.PutJobs(ctx, []*types.Job{jOld, j1, j2, j3, j4, j5, jSameA, jSameB}))
+
+	ctx = now.TimeTravelingContext(ctx, sameTs.Add(time.Minute)).Context
 
 	test := func(params *JobSearchParams, expect ...*types.Job) {
-		actual, err := db.SearchJobs(ctx, params)
+		actual, _, err := db.SearchJobs(ctx, params)
 		require.NoError(t, err)
-		sort.Sort(types.JobSlice(expect))
-		sort.Sort(types.JobSlice(actual))
+		if len(expect) == 0 {
+			require.Empty(t, actual)
+			return
+		}
 		require.Equal(t, expect, actual)
 	}
 	i := func(v int64) *int64 {
+		return &v
+	}
+	n := func(v int) *int {
 		return &v
 	}
 	s := func(v string) *string {
@@ -1141,7 +1170,7 @@ func TestJobDBSearch(t sktest.TestingT, db JobDB) {
 		Issue:     s("12345"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, j1, j2)
+	}, j2, j1)
 	test(&JobSearchParams{
 		Patchset:  s("2"),
 		TimeStart: &tStart,
@@ -1152,12 +1181,12 @@ func TestJobDBSearch(t sktest.TestingT, db JobDB) {
 		Status:    &st,
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, j1, j5)
+	}, j5, j1)
 	test(&JobSearchParams{
 		Revision:  s("def456"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, j2, j3)
+	}, j3, j2)
 	test(&JobSearchParams{
 		Repo:      s("repo2"),
 		TimeStart: &tStart,
@@ -1168,13 +1197,13 @@ func TestJobDBSearch(t sktest.TestingT, db JobDB) {
 		Issue:     s("12345"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, j1, j2)
+	}, j2, j1)
 	test(&JobSearchParams{
 		Repo:      s(j1.Repo),
 		Issue:     s("12345"),
 		TimeStart: ts(tStart),
 		TimeEnd:   ts(tCurrent.Add(time.Second)),
-	}, j1, j2)
+	}, j2, j1)
 	test(&JobSearchParams{
 		Repo:      s(j1.Repo),
 		Issue:     s("12345"),
@@ -1191,11 +1220,131 @@ func TestJobDBSearch(t sktest.TestingT, db JobDB) {
 		Name:      s("my-job"),
 		TimeStart: &tStart,
 		TimeEnd:   &tCurrent,
-	}, j1, j2, j3, j4)
-	// Use the default time window if none is provided.
+	}, j4, j3, j2, j1)
+	// Exact TimeStart inclusive and TimeEnd exclusive boundaries.
+	test(&JobSearchParams{
+		Name:      s("my-job"),
+		TimeStart: ts(j2.Created),
+		TimeEnd:   ts(j4.Created),
+	}, j3, j2)
+	// Empty interval [TimeStart, TimeEnd) where TimeStart >= TimeEnd.
+	test(&JobSearchParams{
+		Name:      s("my-job"),
+		TimeStart: ts(j3.Created),
+		TimeEnd:   ts(j3.Created),
+	})
+	// Omitted time bounds are unbounded (find jobs older than 24h and Revision == "").
+	test(&JobSearchParams{
+		Name: s("old-job"),
+	}, jOld)
+	test(&JobSearchParams{
+		Revision: s(""),
+	}, jOld)
 	test(&JobSearchParams{
 		Name: s("my-job"),
-	}, j1, j2, j3, j4)
+	}, j4, j3, j2, j1)
+	// Multi-equality combination without time bounds.
+	test(&JobSearchParams{
+		Repo:     s("repo1"),
+		Name:     s("my-job"),
+		Revision: s("def456"),
+		Status:   &st,
+	})
+	stSuccess := types.JOB_STATUS_SUCCESS
+	test(&JobSearchParams{
+		Repo:     s("repo1"),
+		Name:     s("my-job"),
+		Revision: s("def456"),
+		Status:   &stSuccess,
+	}, j3)
+
+	// Pagination across distinct timestamps, following the returned tokens.
+	// The token is empty on the last page, even when that page is full.
+	page, token, err := db.SearchJobs(ctx, &JobSearchParams{
+		Name:  s("my-job"),
+		Limit: n(2),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Job{j4, j3}, page)
+	require.Equal(t, encodePageToken(j3.Created, j3.Id), token)
+	page, token, err = db.SearchJobs(ctx, &JobSearchParams{
+		Name:      s("my-job"),
+		Limit:     n(2),
+		PageToken: token,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []*types.Job{j2, j1}, page)
+	require.Empty(t, token)
+	test(&JobSearchParams{
+		Name:      s("my-job"),
+		Limit:     n(2),
+		PageToken: encodePageToken(j1.Created, j1.Id),
+	})
+
+	// Pagination across identical Created timestamps (Id descending tie-breaker),
+	// including with TimeStart inclusive on the exact shared timestamp.
+	test(&JobSearchParams{
+		Name:      s("same-ts-job"),
+		TimeStart: ts(sameTs),
+		Limit:     n(1),
+	}, jSameB)
+	test(&JobSearchParams{
+		Name:      s("same-ts-job"),
+		TimeStart: ts(sameTs),
+		Limit:     n(1),
+		PageToken: encodePageToken(jSameB.Created, jSameB.Id),
+	}, jSameA)
+	test(&JobSearchParams{
+		Name:      s("same-ts-job"),
+		TimeStart: ts(sameTs),
+		Limit:     n(1),
+		PageToken: encodePageToken(jSameA.Created, jSameA.Id),
+	})
+	// TimeEnd exclusive excludes both jobs at sameTs.
+	test(&JobSearchParams{
+		Name:    s("same-ts-job"),
+		TimeEnd: ts(sameTs),
+	})
+
+	// Limit of 0 returns all matching jobs.
+	test(&JobSearchParams{
+		Repo:  s("repo1"),
+		Limit: n(0),
+	}, jSameB, jSameA, j4, j3, j2, j1, jOld)
+
+	// Invalid page token returns ErrInvalidPageToken.
+	_, _, err = db.SearchJobs(ctx, &JobSearchParams{
+		PageToken: "not-a-valid-token!!!",
+	})
+	require.ErrorIs(t, err, ErrInvalidPageToken)
+
+	// Cursor before TimeStart returns empty without error.
+	test(&JobSearchParams{
+		Name:      s("my-job"),
+		TimeStart: ts(j2.Created),
+		PageToken: encodePageToken(j1.Created, j1.Id),
+	})
+
+	// Cursor at or after TimeEnd falls back to starting just before TimeEnd.
+	test(&JobSearchParams{
+		Name:      s("my-job"),
+		TimeStart: &tStart,
+		TimeEnd:   ts(j3.Created),
+		PageToken: encodePageToken(j4.Created, j4.Id),
+	}, j2, j1)
+	test(&JobSearchParams{
+		Name:      s("my-job"),
+		TimeStart: &tStart,
+		TimeEnd:   ts(j3.Created),
+		PageToken: encodePageToken(j3.Created, j3.Id),
+	}, j2, j1)
+
+	// Well-formed page token referencing a nonexistent job ID returns ErrInvalidPageToken.
+	_, _, err = db.SearchJobs(ctx, &JobSearchParams{
+		Name:      s("my-job"),
+		PageToken: encodePageToken(j3.Created, "nonexistent-job-id"),
+	})
+	require.ErrorIs(t, err, ErrInvalidPageToken)
 }
 
 // TestCommentDB validates that db correctly implements the CommentDB interface.

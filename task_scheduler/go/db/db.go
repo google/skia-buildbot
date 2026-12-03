@@ -7,7 +7,10 @@ package db
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"time"
@@ -38,6 +41,7 @@ var (
 	ErrTooManyUsers     = errors.New("Too many users")
 	ErrUnknownId        = types.ErrUnknownId
 	ErrDoneSearching    = errors.New("Done searching")
+	ErrInvalidPageToken = errors.New("Invalid page token")
 )
 
 func IsAlreadyExists(e error) bool {
@@ -194,8 +198,12 @@ type JobReader interface {
 	// may or may not be empty.
 	ModifiedJobsCh(context.Context) <-chan []*types.Job
 
-	// SearchJobs retrieves all matching Jobs from the DB.
-	SearchJobs(context.Context, *JobSearchParams) ([]*types.Job, error)
+	// SearchJobs retrieves matching Jobs from the DB, ordered by Created
+	// descending then Id descending, up to Limit (default SearchResultLimit).
+	// It also returns an opaque token which may be passed as PageToken, with
+	// the same search parameters, to retrieve the next page. The token is
+	// empty if there are no more results.
+	SearchJobs(context.Context, *JobSearchParams) ([]*types.Job, string, error)
 }
 
 // JobDB is used by the task scheduler to store Jobs.
@@ -223,9 +231,8 @@ type JobDB interface {
 
 // JobSearchParams are parameters on which Jobs may be searched. All fields
 // are optional; if a field is not provided, the search will return Jobs with
-// any value for that field. If TimeEnd is not provided the search terminates at
-// the current time. If TimeStart is not provided the search begins 24 hours
-// before TimeEnd.
+// any value for that field. Results are ordered by Created descending, then
+// Id descending. Omitted TimeStart/TimeEnd are unbounded.
 type JobSearchParams struct {
 	BuildbucketBuildID *int64           `json:"buildbucket_build_id,string,omitempty"`
 	IsForce            *bool            `json:"is_force,omitempty"`
@@ -238,6 +245,115 @@ type JobSearchParams struct {
 	TimeStart          *time.Time       `json:"time_start"`
 	TimeEnd            *time.Time       `json:"time_end"`
 	Limit              *int             `json:"limit"`
+	PageToken          string           `json:"page_token,omitempty"`
+}
+
+type pageToken struct {
+	Created time.Time `json:"c"`
+	ID      string    `json:"id"`
+}
+
+// encodePageToken encodes an item's (Created, Id) position as an opaque cursor
+// for subsequent paginated search calls.
+func encodePageToken(created time.Time, id string) string {
+	b, err := json.Marshal(pageToken{
+		Created: created.UTC(),
+		ID:      id,
+	})
+	if err != nil {
+		// json.Marshal on pageToken only fails for time.Time years outside [0, 9999].
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// decodePageToken decodes a page token created by encodePageToken.
+func decodePageToken(token string) (time.Time, string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("%w: %v", ErrInvalidPageToken, err)
+	}
+	var pt pageToken
+	if err := json.Unmarshal(b, &pt); err != nil {
+		return time.Time{}, "", fmt.Errorf("%w: %v", ErrInvalidPageToken, err)
+	}
+	if pt.ID == "" || util.TimeIsZero(pt.Created) {
+		return time.Time{}, "", fmt.Errorf("%w: missing required fields", ErrInvalidPageToken)
+	}
+	return pt.Created.UTC(), pt.ID, nil
+}
+
+// SearchBounds holds resolved time bounds, cursor state, and page limit for a
+// descending (Created DESC, Id DESC) paginated search scan.
+type SearchBounds struct {
+	HasStart      bool
+	TimeStart     time.Time
+	HasEnd        bool
+	TimeEnd       time.Time
+	UseCursor     bool
+	CursorCreated time.Time
+	CursorID      string
+	Limit         int
+	Empty         bool
+}
+
+// ResolveSearchBounds validates and resolves the time bounds, page token, and
+// limit for a descending (Created DESC, Id DESC) scan over [timeStart, timeEnd).
+func ResolveSearchBounds(timeStart, timeEnd *time.Time, pageToken string, limit *int) (SearchBounds, error) {
+	b := SearchBounds{
+		Limit: SearchResultLimit,
+	}
+	if limit != nil {
+		b.Limit = *limit
+	}
+	if timeStart != nil && !util.TimeIsZero(*timeStart) {
+		b.HasStart = true
+		b.TimeStart = *timeStart
+	}
+	if timeEnd != nil && !util.TimeIsZero(*timeEnd) {
+		b.HasEnd = true
+		b.TimeEnd = *timeEnd
+	}
+	if b.HasStart && b.HasEnd && !b.TimeStart.Before(b.TimeEnd) {
+		b.Empty = true
+		return b, nil
+	}
+	if pageToken != "" {
+		cursorCreated, cursorID, err := decodePageToken(pageToken)
+		if err != nil {
+			return SearchBounds{}, err
+		}
+		// Results scan newest-first (Created DESC), so TimeEnd is the start of
+		// the scan and TimeStart is the end. A cursor older than TimeStart has
+		// already passed the entire [TimeStart, TimeEnd) window.
+		if b.HasStart && cursorCreated.Before(b.TimeStart) {
+			b.Empty = true
+			return b, nil
+		}
+		// Only apply the cursor when it falls before TimeEnd; if cursorCreated
+		// >= TimeEnd, it is still ahead of (newer than) the descending window,
+		// so callers start directly at Created < TimeEnd.
+		if !b.HasEnd || cursorCreated.Before(b.TimeEnd) {
+			b.UseCursor = true
+			b.CursorCreated = cursorCreated
+			b.CursorID = cursorID
+		}
+	}
+	return b, nil
+}
+
+// PaginateSearchResults truncates items, which must be ordered by (Created
+// DESC, Id DESC), to limit when limit > 0. If any items were dropped, it also
+// returns the page token which resumes the search after the last remaining
+// item. Searches fetch limit+1 items so that this can tell whether there is
+// another page.
+func PaginateSearchResults[T any](items []T, limit int, key func(T) (time.Time, string)) ([]T, string) {
+	if limit <= 0 || len(items) <= limit {
+		return items, ""
+	}
+	items = items[:limit]
+	created, id := key(items[limit-1])
+	return items, encodePageToken(created, id)
 }
 
 // SearchBoolEqual compares the two bools and returns true if the first is
@@ -289,8 +405,8 @@ func SearchStringContains(search *string, test []string) bool {
 func MatchJob(j *types.Job, p *JobSearchParams) bool {
 	// Compare all attributes which are provided.
 	return true &&
-		(p.TimeStart == nil || !(*p.TimeStart).After(j.Created)) &&
-		(p.TimeEnd == nil || j.Created.Before(*p.TimeEnd)) &&
+		(p.TimeStart == nil || util.TimeIsZero(*p.TimeStart) || !(*p.TimeStart).After(j.Created)) &&
+		(p.TimeEnd == nil || util.TimeIsZero(*p.TimeEnd) || j.Created.Before(*p.TimeEnd)) &&
 		SearchStringEqual(p.Issue, j.Issue) &&
 		SearchStringEqual(p.Name, j.Name) &&
 		SearchStringEqual(p.Patchset, j.Patchset) &&

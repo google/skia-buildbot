@@ -337,7 +337,7 @@ func (t *TryJobIntegrator) localCancelJobs(ctx context.Context, jobs []*types.Jo
 func (t *TryJobIntegrator) findJobForBuild(ctx context.Context, id int64) (*types.Job, error) {
 	end := now.Now(ctx)
 	start := end.Add(-4 * 24 * time.Hour)
-	foundJobs, err := t.db.SearchJobs(ctx, &db.JobSearchParams{
+	foundJobs, _, err := t.db.SearchJobs(ctx, &db.JobSearchParams{
 		BuildbucketBuildID: &id,
 		TimeStart:          &start,
 		TimeEnd:            &end,

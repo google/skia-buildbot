@@ -56,7 +56,7 @@ func main() {
 	}
 	now := time.Now()
 	for {
-		jobs, err := tsDb.SearchJobs(ctx, params)
+		jobs, _, err := tsDb.SearchJobs(ctx, params)
 		if err != nil {
 			sklog.Fatal(err)
 		}

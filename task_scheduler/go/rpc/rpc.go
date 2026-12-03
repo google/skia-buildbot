@@ -7,6 +7,7 @@ package rpc
 
 import (
 	context "context"
+	"errors"
 	fmt "fmt"
 	http "net/http"
 	"sort"
@@ -33,6 +34,10 @@ import (
 //go:generate bazelisk run --config=mayberemote //:goimports "--run_under=cd $PWD &&" -- -w rpc.pb.go
 //go:generate bazelisk run --config=mayberemote //:goimports "--run_under=cd $PWD &&" -- -w rpc.twirp.go
 //go:generate bazelisk run --config=mayberemote //:protoc -- --twirp_typescript_out=../../modules/rpc ./rpc.proto
+
+const (
+	searchJobsTimeout = 30 * time.Second
+)
 
 // NewTaskSchedulerServer creates and returns a Twirp HTTP server.
 func NewTaskSchedulerServer(ctx context.Context, db db.DB, repos repograph.Map, skipTasks *skip_tasks.DB, taskCfgCache task_cfg_cache.TaskCfgCache, taskExecs types.TaskExecutors, plogin alogin.Login) http.Handler {
@@ -245,8 +250,15 @@ func (s *taskSchedulerServiceImpl) SearchJobs(ctx context.Context, req *SearchJo
 	if req.HasTimeStart {
 		params.TimeStart = timePtr(req.TimeStart.AsTime())
 	}
-	results, err := s.db.SearchJobs(ctx, params)
+	params.PageToken = req.PageToken
+
+	searchCtx, cancel := context.WithTimeout(ctx, searchJobsTimeout)
+	defer cancel()
+	results, nextPageToken, err := s.db.SearchJobs(searchCtx, params)
 	if err != nil {
+		if errors.Is(err, db.ErrInvalidPageToken) {
+			return nil, twirp.InvalidArgumentError("page_token", err.Error())
+		}
 		sklog.Error(err)
 		return nil, twirp.InternalError("Failed to search jobs")
 	}
@@ -255,7 +267,8 @@ func (s *taskSchedulerServiceImpl) SearchJobs(ctx context.Context, req *SearchJo
 		return nil, err
 	}
 	return &SearchJobsResponse{
-		Jobs: jobs,
+		Jobs:          jobs,
+		NextPageToken: nextPageToken,
 	}, nil
 }
 

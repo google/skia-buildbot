@@ -501,6 +501,7 @@ type SearchJobsRequest struct {
 	HasTimeStart          bool                   `protobuf:"varint,18,opt,name=has_time_start,json=hasTimeStart,proto3" json:"has_time_start,omitempty"`
 	TimeEnd               *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=time_end,json=timeEnd,proto3" json:"time_end,omitempty"`
 	HasTimeEnd            bool                   `protobuf:"varint,20,opt,name=has_time_end,json=hasTimeEnd,proto3" json:"has_time_end,omitempty"`
+	PageToken             string                 `protobuf:"bytes,21,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -675,10 +676,18 @@ func (x *SearchJobsRequest) GetHasTimeEnd() bool {
 	return false
 }
 
-// SearchJobsRequest is a response returned by SearchJobs.
+func (x *SearchJobsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+// SearchJobsResponse is a response returned by SearchJobs.
 type SearchJobsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Jobs          []*Job                 `protobuf:"bytes,1,rep,name=jobs,proto3" json:"jobs,omitempty"`
+	NextPageToken string                 `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -718,6 +727,13 @@ func (x *SearchJobsResponse) GetJobs() []*Job {
 		return x.Jobs
 	}
 	return nil
+}
+
+func (x *SearchJobsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
 }
 
 // GetTaskRequest is a request to GetTask.
@@ -2403,7 +2419,7 @@ const file_rpc_proto_rawDesc = "" +
 	"\x10CancelJobRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\">\n" +
 	"\x11CancelJobResponse\x12)\n" +
-	"\x03job\x18\x01 \x01(\v2\x17.task_scheduler.rpc.JobR\x03job\"\xda\x05\n" +
+	"\x03job\x18\x01 \x01(\v2\x17.task_scheduler.rpc.JobR\x03job\"\xf9\x05\n" +
 	"\x11SearchJobsRequest\x120\n" +
 	"\x14buildbucket_build_id\x18\x01 \x01(\tR\x12buildbucketBuildId\x127\n" +
 	"\x18has_buildbucket_build_id\x18\x02 \x01(\bR\x15hasBuildbucketBuildId\x12\x19\n" +
@@ -2429,9 +2445,12 @@ const file_rpc_proto_rawDesc = "" +
 	"\x0ehas_time_start\x18\x12 \x01(\bR\fhasTimeStart\x125\n" +
 	"\btime_end\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\atimeEnd\x12 \n" +
 	"\fhas_time_end\x18\x14 \x01(\bR\n" +
-	"hasTimeEnd\"A\n" +
+	"hasTimeEnd\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x15 \x01(\tR\tpageToken\"i\n" +
 	"\x12SearchJobsResponse\x12+\n" +
-	"\x04jobs\x18\x01 \x03(\v2\x17.task_scheduler.rpc.JobR\x04jobs\"E\n" +
+	"\x04jobs\x18\x01 \x03(\v2\x17.task_scheduler.rpc.JobR\x04jobs\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"E\n" +
 	"\x0eGetTaskRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12#\n" +
 	"\rinclude_stats\x18\x02 \x01(\bR\fincludeStats\"?\n" +

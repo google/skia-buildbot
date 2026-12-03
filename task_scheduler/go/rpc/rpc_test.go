@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	twirp "github.com/twitchtv/twirp"
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 	"go.skia.org/infra/go/alogin"
 	"go.skia.org/infra/go/deepequal/assertdeep"
@@ -23,6 +24,7 @@ import (
 	"go.skia.org/infra/go/roles"
 	"go.skia.org/infra/go/swarming/v2/mocks"
 	"go.skia.org/infra/go/testutils"
+	"go.skia.org/infra/task_scheduler/go/db"
 	"go.skia.org/infra/task_scheduler/go/db/memory"
 	"go.skia.org/infra/task_scheduler/go/skip_tasks"
 	"go.skia.org/infra/task_scheduler/go/specs"
@@ -292,6 +294,68 @@ func TestSearchJobs(t *testing.T) {
 	require.Equal(t, job.Id, res.Jobs[0].Id)
 	// Don't bother checking other fields, since we have a separate test for
 	// convertJobs.
+}
+
+func TestSearchJobsPagination(t *testing.T) {
+	ctx := alogin.FakeStatus(context.Background(), &unauthorizedStatus)
+	d := memory.NewInMemoryDB()
+	srv := &taskSchedulerServiceImpl{db: d}
+
+	total := db.SearchResultLimit + 5
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	jobs := make([]*types.Job, total)
+	for i := 0; i < total; i++ {
+		jobs[i] = &types.Job{
+			Created: base.Add(time.Duration(i) * time.Minute),
+			Name:    "my-job",
+			RepoState: types.RepoState{
+				Repo: fakeRepo,
+			},
+		}
+	}
+	require.NoError(t, d.PutJobs(ctx, jobs))
+
+	// Page 1 returns SearchResultLimit newest jobs and a next_page_token.
+	res1, err := srv.SearchJobs(ctx, &SearchJobsRequest{
+		HasName: true,
+		Name:    "my-job",
+	})
+	require.NoError(t, err)
+	require.Len(t, res1.Jobs, db.SearchResultLimit)
+	require.NotEmpty(t, res1.NextPageToken)
+
+	// Page 2 returns the remaining 5 jobs and no next_page_token.
+	res2, err := srv.SearchJobs(ctx, &SearchJobsRequest{
+		HasName:   true,
+		Name:      "my-job",
+		PageToken: res1.NextPageToken,
+	})
+	require.NoError(t, err)
+	require.Len(t, res2.Jobs, 5)
+	require.Empty(t, res2.NextPageToken)
+
+	// Combined results are newest-first with no duplicates or gaps.
+	seen := make([]string, 0, total)
+	for _, j := range res1.Jobs {
+		seen = append(seen, j.Id)
+	}
+	for _, j := range res2.Jobs {
+		seen = append(seen, j.Id)
+	}
+	expected := make([]string, 0, total)
+	for i := total - 1; i >= 0; i-- {
+		expected = append(expected, jobs[i].Id)
+	}
+	require.Equal(t, expected, seen)
+
+	// Invalid page token returns Twirp InvalidArgument.
+	_, err = srv.SearchJobs(ctx, &SearchJobsRequest{
+		PageToken: "invalid!!!",
+	})
+	require.Error(t, err)
+	twerr, ok := err.(twirp.Error)
+	require.True(t, ok)
+	require.Equal(t, twirp.InvalidArgument, twerr.Code())
 }
 
 func TestGetTask(t *testing.T) {

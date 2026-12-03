@@ -260,67 +260,100 @@ func (d *firestoreDB) PutJobsInChunks(ctx context.Context, jobs []*types.Job) er
 }
 
 // SearchJobs implements db.JobReader.
-func (d *firestoreDB) SearchJobs(ctx context.Context, params *db.JobSearchParams) ([]*types.Job, error) {
+func (d *firestoreDB) SearchJobs(ctx context.Context, params *db.JobSearchParams) ([]*types.Job, string, error) {
 	ctx, span := trace.StartSpan(ctx, "db_SearchJobs", trace.WithSampler(trace.ProbabilitySampler(0.01)))
 	defer span.End()
 
-	// Firestore requires all multi-column indexes to be created in advance.
-	// Because we can't predict which search parameters will be given (and
-	// because we don't want to create indexes for every combination of
-	// parameters), we search by the parameter we think will limit the results
-	// the most, then filter those results by the other parameters.
+	// Every equality field below requires a (Field ASC, Created DESC) composite
+	// index on the jobs collection. Firestore index merging combines those
+	// individual indexes at query time for arbitrary sets of equality filters
+	// with a single OrderBy(Created DESC), avoiding combinatorial indexes.
+	// Any new JobSearchParams equality field must have its composite index created
+	// and READY in Firestore before deploying queries that use it.
 	q := d.jobs().Query
-	term := "none"
-	if params.TimeEnd == nil || util.TimeIsZero(*params.TimeEnd) {
-		end := now.Now(ctx)
-		params.TimeEnd = &end
+	terms := []string{}
+	eq := func(field string, val interface{}) {
+		q = q.Where(field, "==", val)
+		terms = append(terms, fmt.Sprintf("%s == %v", field, val))
 	}
-	if params.TimeStart == nil || util.TimeIsZero(*params.TimeStart) {
-		start := (*params.TimeEnd).Add(-24 * time.Hour)
-		params.TimeStart = &start
+	if params.BuildbucketBuildID != nil {
+		eq("BuildbucketBuildId", *params.BuildbucketBuildID)
 	}
-	if params.BuildbucketBuildID != nil && *params.BuildbucketBuildID != 0 {
-		q = q.Where("BuildbucketBuildId", "==", *params.BuildbucketBuildID)
-		term = fmt.Sprintf("BuildBucketBuildId == %d", *params.BuildbucketBuildID)
-	} else if params.Issue != nil && *params.Issue != "" {
-		q = q.Where("Issue", "==", *params.Issue)
-		term = fmt.Sprintf("Issue == %s", *params.Issue)
-	} else if params.IsForce != nil && *params.IsForce {
-		q = q.Where("IsForce", "==", *params.IsForce)
-		term = fmt.Sprintf("IsForce == %v", *params.IsForce)
-	} else if params.Revision != nil {
-		q = q.Where("Revision", "==", *params.Revision)
-		term = fmt.Sprintf("Revision == %s", *params.Revision)
-	} else if params.Status != nil && *params.Status == types.JOB_STATUS_REQUESTED {
-		q = q.Where("Status", "==", *params.Status)
-		term = fmt.Sprintf("Status == %s", *params.Status)
-	} else {
-		term = fmt.Sprintf("Created in [%s, %s)", params.TimeStart, params.TimeEnd)
-		q = q.Where(KEY_CREATED, "<", params.TimeEnd).Where(KEY_CREATED, ">=", params.TimeStart)
+	if params.IsForce != nil {
+		eq("IsForce", *params.IsForce)
+	}
+	if params.Issue != nil {
+		eq("Issue", *params.Issue)
+	}
+	if params.Name != nil {
+		eq("Name", *params.Name)
+	}
+	if params.Patchset != nil {
+		eq("Patchset", *params.Patchset)
+	}
+	if params.Repo != nil {
+		eq("Repo", *params.Repo)
+	}
+	if params.Revision != nil {
+		eq("Revision", *params.Revision)
+	}
+	if params.Status != nil {
+		eq("Status", *params.Status)
+	}
 
-		// Repo is compatible with TimeStart and TimeEnd because we have an
-		// index for it.
-		if params.Repo != nil {
-			q = q.Where("Repo", "==", *params.Repo)
-			term += fmt.Sprintf(" and Repo == %s", *params.Repo)
-		}
+	bounds, err := db.ResolveSearchBounds(params.TimeStart, params.TimeEnd, params.PageToken, params.Limit)
+	if err != nil {
+		return nil, "", err
 	}
-	limit := db.SearchResultLimit
-	if params.Limit != nil {
-		limit = *params.Limit
+	if bounds.Empty {
+		return []*types.Job{}, "", nil
+	}
+
+	// Keep TimeStart/TimeEnd as StartAfter/EndAt cursors rather than Where range
+	// filters because Firestore index merging only supports equality filters plus
+	// an OrderBy clause. For PageToken, pass a DocumentSnapshot to StartAfter so
+	// the Firestore client implicitly appends __name__ DESC for same-timestamp
+	// tie-breaking without requiring a second OrderBy clause (which would reject
+	// the one-value TimeStart/TimeEnd cursors).
+	q = q.OrderBy(KEY_CREATED, fs.Desc)
+	if bounds.UseCursor {
+		snap, err := d.client.Get(ctx, d.jobs().Doc(bounds.CursorID), DEFAULT_ATTEMPTS, GET_SINGLE_TIMEOUT)
+		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+			return nil, "", fmt.Errorf("%w: cursor job %q not found", db.ErrInvalidPageToken, bounds.CursorID)
+		} else if err != nil {
+			return nil, "", err
+		}
+		q = q.StartAfter(snap)
+		terms = append(terms, fmt.Sprintf("After (%s, %s)", bounds.CursorCreated, bounds.CursorID))
+	} else if bounds.HasEnd {
+		// Descending scan: StartAfter(TimeEnd) begins strictly before TimeEnd.
+		q = q.StartAfter(bounds.TimeEnd)
+		terms = append(terms, fmt.Sprintf("Created < %s", bounds.TimeEnd))
+	}
+	if bounds.HasStart {
+		// Descending scan: EndAt(TimeStart) stops inclusively at TimeStart.
+		q = q.EndAt(bounds.TimeStart)
+		terms = append(terms, fmt.Sprintf("Created >= %s", bounds.TimeStart))
+	}
+	if bounds.Limit > 0 {
+		// Fetch one extra result to find out whether there is another page.
+		q = q.Limit(bounds.Limit + 1)
+	}
+
+	term := "none"
+	if len(terms) > 0 {
+		term = strings.Join(terms, " and ")
 	}
 
 	// Search the DB.
 	results := []*types.Job{}
-	err := d.client.IterDocs(ctx, "SearchJobs", term, q, DEFAULT_ATTEMPTS, GET_MULTI_TIMEOUT, func(doc *fs.DocumentSnapshot) error {
+	err = d.client.IterDocs(ctx, "SearchJobs", term, q, DEFAULT_ATTEMPTS, GET_MULTI_TIMEOUT, func(doc *fs.DocumentSnapshot) error {
 		var job types.Job
 		if err := doc.DataTo(&job); err != nil {
 			return err
 		}
-		if db.MatchJob(&job, params) {
-			results = append(results, &job)
-		}
-		if limit > 0 && len(results) >= limit {
+		results = append(results, &job)
+		if bounds.Limit > 0 && len(results) > bounds.Limit {
 			return db.ErrDoneSearching
 		}
 		return nil
@@ -328,6 +361,9 @@ func (d *firestoreDB) SearchJobs(ctx context.Context, params *db.JobSearchParams
 	if err == db.ErrDoneSearching {
 		err = nil
 	}
+	results, nextPageToken := db.PaginateSearchResults(results, bounds.Limit, func(job *types.Job) (time.Time, string) {
+		return job.Created, job.Id
+	})
 	sklog.Infof("Searching jobs; terms: %q; results: %d", term, len(results))
-	return results, err
+	return results, nextPageToken, err
 }

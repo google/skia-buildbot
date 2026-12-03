@@ -96,11 +96,13 @@ message SearchJobsRequest {
 	bool has_time_start = 18;
 	google.protobuf.Timestamp time_end = 19;
 	bool has_time_end = 20;
+	string page_token = 21;
 }
 
-// SearchJobsRequest is a response returned by SearchJobs.
+// SearchJobsResponse is a response returned by SearchJobs.
 message SearchJobsResponse {
 	repeated Job jobs = 1;
+	string next_page_token = 2;
 }
 
 // GetTaskRequest is a request to GetTask.

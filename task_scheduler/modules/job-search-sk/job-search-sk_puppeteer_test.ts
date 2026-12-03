@@ -20,6 +20,19 @@ describe('job-search-sk', () => {
     expect(await testBed.page.$$('job-search-sk')).to.have.length(1);
   });
 
+  it('paginates results with Load More', async () => {
+    await testBed.page.evaluate(() => {
+      const ele = document.querySelector('job-search-sk') as any;
+      ele.rpc.searchPageSize = 1;
+    });
+    await testBed.page.click('button.search');
+    await testBed.page.waitForSelector('button.load-more');
+    expect(await testBed.page.$$('div.container:nth-of-type(2) tr')).to.have.length(2); // header + 1 job
+    await testBed.page.click('button.load-more');
+    await testBed.page.waitForFunction(() => !document.querySelector('button.load-more'));
+    expect(await testBed.page.$$('div.container:nth-of-type(2) tr')).to.have.length(3); // header + 2 jobs
+  });
+
   describe('screenshots', () => {
     it('select search terms and search', async () => {
       await takeScreenshot(testBed.page, 'task-scheduler', 'job-search-sk-searching-initial');

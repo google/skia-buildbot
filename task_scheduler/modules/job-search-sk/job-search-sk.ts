@@ -245,12 +245,29 @@ export class JobSearchSk extends ElementSk {
                 `
               )}
             </table>
+            ${ele.nextPageToken
+              ? html`
+                  <div class="loadMore">
+                    <button class="load-more" ?disabled="${ele.loading}" @click="${ele.loadMore}">
+                      ${ele.loading ? 'Loading...' : 'Load More'}
+                    </button>
+                  </div>
+                `
+              : html``}
           </div>
         `
       : html``}
   `;
 
   private results: Job[] = [];
+
+  private nextPageToken: string = '';
+
+  private loading: boolean = false;
+
+  private searchSeq: number = 0;
+
+  private activeSearchReq: SearchJobsRequest | null = null;
 
   private _rpc: TaskSchedulerService | null = null;
 
@@ -299,6 +316,30 @@ export class JobSearchSk extends ElementSk {
     window.history.replaceState('', '', newUrl);
   }
 
+  private fetchPage(req: SearchJobsRequest, append: boolean) {
+    const seq = this.searchSeq;
+    this.loading = true;
+    this._render();
+    this.rpc!.searchJobs(req)
+      .then((resp: SearchJobsResponse) => {
+        if (seq !== this.searchSeq || !resp) {
+          return;
+        }
+        const jobs = resp.jobs || [];
+        this.results = append ? this.results.concat(jobs) : jobs;
+        this.nextPageToken = resp.nextPageToken || '';
+      })
+      .catch((err) => {
+        console.error(err);
+      })
+      .finally(() => {
+        if (seq === this.searchSeq) {
+          this.loading = false;
+          this._render();
+        }
+      });
+  }
+
   private search() {
     const req = {
       buildbucketBuildId: this.searchTerms.get('buildbucketBuildId')?.value || '',
@@ -321,11 +362,26 @@ export class JobSearchSk extends ElementSk {
       hasTimeEnd: !!this.searchTerms.get('timeEnd'),
       timeStart: new Date(this.searchTerms.get('timeStart')?.value || 0).toISOString(),
       hasTimeStart: !!this.searchTerms.get('timeStart'),
-    };
-    this.rpc!.searchJobs(req as SearchJobsRequest).then((resp: SearchJobsResponse) => {
-      this.results = resp.jobs!;
-      this._render();
-    });
+      pageToken: '',
+    } as SearchJobsRequest;
+    this.searchSeq++;
+    this.activeSearchReq = req;
+    this.results = [];
+    this.nextPageToken = '';
+    this.fetchPage(req, false);
+  }
+
+  private loadMore() {
+    if (!this.nextPageToken || !this.activeSearchReq || this.loading) {
+      return;
+    }
+    this.fetchPage(
+      {
+        ...this.activeSearchReq,
+        pageToken: this.nextPageToken,
+      },
+      true
+    );
   }
 
   private cancel(job: Job) {
