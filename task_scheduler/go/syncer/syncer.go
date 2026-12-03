@@ -63,19 +63,22 @@ type Syncer struct {
 
 // New returns a Syncer instance.
 func New(ctx context.Context, repos repograph.Map, depotToolsDir, workdir string, numWorkers int, useGitCache bool) (*Syncer, error) {
+	if workdir == "" {
+		return nil, skerr.Fmt("workdir must be non-empty")
+	}
 	queue := make(chan func(int))
 	s := &Syncer{
 		depotToolsDir: depotToolsDir,
 		queue:         queue,
 		repos:         repos,
 		workdir:       workdir,
-		tmpDir:        filepath.Join(os.TempDir(), "task-scheduler-syncer"),
+		tmpDir:        filepath.Join(workdir, "tmp", "task-scheduler-syncer"),
 		useGitCache:   useGitCache,
 	}
 	if err := s.cleanupTempDirs(ctx); err != nil {
 		return nil, skerr.Wrap(err)
 	}
-	if s.useGitCache && s.workdir != "" {
+	if s.useGitCache {
 		s.cleanupGitCaches(numWorkers)
 	}
 	for i := 0; i < numWorkers; i++ {

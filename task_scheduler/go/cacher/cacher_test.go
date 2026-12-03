@@ -130,6 +130,86 @@ func TestGetOrCacheRepoState_Unset_RBE(t *testing.T) {
 	require.Equal(t, "fake-digest", cached.CasSpecs["my-cas"].Digest)
 }
 
+func TestGetOrCacheRepoState_Unset_RBE_SharedCacheAndTimeout(t *testing.T) {
+	ctx, c, tcc, cas, rs, gb, cleanup := setup(t)
+	defer cleanup()
+
+	tasksCfg := tcc_testutils.TasksCfg2.Copy()
+	tasksCfg.CasSpecs = map[string]*specs.CasSpec{
+		"cas-1": {
+			Root:     ".",
+			Paths:    []string{"somefile.txt"},
+			Excludes: []string{rbe.ExcludeGitDir},
+		},
+		"cas-2": {
+			Root:     ".",
+			Paths:    []string{"somefile.txt", "infra"},
+			Excludes: []string{rbe.ExcludeGitDir},
+		},
+	}
+	for _, task := range tasksCfg.Tasks {
+		task.CasSpec = "cas-1"
+	}
+	gb.Add(ctx, "infra/bots/tasks.json", testutils.MarshalIndentJSON(t, tasksCfg))
+	rs.Revision = gb.CommitMsg(ctx, "use multiple rbe-cas specs")
+
+	var capturedCtxs []context.Context
+	captureCtx := func(args mock.Arguments) {
+		capturedCtxs = append(capturedCtxs, args.Get(0).(context.Context))
+	}
+	cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{"somefile.txt"}, []string{rbe.ExcludeGitDir}).Run(captureCtx).Return("digest-1", nil)
+	cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{"somefile.txt", "infra"}, []string{rbe.ExcludeGitDir}).Run(captureCtx).Return("digest-2", nil)
+
+	_, err := c.GetOrCacheRepoState(ctx, rs)
+	require.NoError(t, err)
+	require.Len(t, capturedCtxs, 2)
+
+	for _, uploadCtx := range capturedCtxs {
+		_, hasDeadline := uploadCtx.Deadline()
+		require.True(t, hasDeadline)
+	}
+	cache1 := rbe.FileMetadataCacheFromContext(capturedCtxs[0])
+	cache2 := rbe.FileMetadataCacheFromContext(capturedCtxs[1])
+	require.NotNil(t, cache1)
+	require.Same(t, cache1, cache2)
+
+	cached, cachedErr, err := tcc.Get(ctx, rs)
+	require.NoError(t, err)
+	require.Nil(t, cachedErr)
+	require.NotNil(t, cached)
+	require.Equal(t, "digest-1", cached.CasSpecs["cas-1"].Digest)
+	require.Equal(t, "digest-2", cached.CasSpecs["cas-2"].Digest)
+}
+
+func TestGetOrCacheRepoState_Unset_RBE_UploadTimeoutNotCached(t *testing.T) {
+	ctx, c, tcc, cas, rs, gb, cleanup := setup(t)
+	defer cleanup()
+
+	tasksCfg := tcc_testutils.TasksCfg2.Copy()
+	tasksCfg.CasSpecs = map[string]*specs.CasSpec{
+		"my-cas": {
+			Root:     ".",
+			Paths:    []string{"somefile.txt"},
+			Excludes: []string{rbe.ExcludeGitDir},
+		},
+	}
+	for _, task := range tasksCfg.Tasks {
+		task.CasSpec = "my-cas"
+	}
+	gb.Add(ctx, "infra/bots/tasks.json", testutils.MarshalIndentJSON(t, tasksCfg))
+	rs.Revision = gb.CommitMsg(ctx, "use rbe-cas")
+
+	cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{"somefile.txt"}, []string{rbe.ExcludeGitDir}).Return("", context.DeadlineExceeded)
+	_, err := c.GetOrCacheRepoState(ctx, rs)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// Transient upload timeouts must not be cached as permanent errors.
+	cached, cachedErr, err := tcc.Get(ctx, rs)
+	require.EqualError(t, task_cfg_cache.ErrNoSuchEntry, err.Error())
+	require.Nil(t, cachedErr)
+	require.Nil(t, cached)
+}
+
 func TestGetOrCacheRepoState_Tryjob_Mergeable(t *testing.T) {
 	ctx, c, tcc, _, rs, gb, cleanup := setup(t)
 	defer cleanup()

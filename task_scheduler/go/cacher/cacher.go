@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.skia.org/infra/go/cas"
+	"go.skia.org/infra/go/cas/rbe"
 	"go.skia.org/infra/go/gerrit"
 	"go.skia.org/infra/go/git"
 	"go.skia.org/infra/go/skerr"
@@ -19,6 +21,13 @@ import (
 	"go.skia.org/infra/task_scheduler/go/syncer"
 	"go.skia.org/infra/task_scheduler/go/task_cfg_cache"
 	"go.skia.org/infra/task_scheduler/go/types"
+)
+
+const (
+	// casUploadsTimeout bounds the total time spent computing Merkle trees and
+	// uploading all unresolved CasSpecs for a single checkout, matching
+	// syncer's 15-minute sync timeout.
+	casUploadsTimeout = 15 * time.Minute
 )
 
 // CachedError
@@ -93,12 +102,14 @@ func (c *CacherImpl) GetOrCacheRepoState(ctx context.Context, rs types.RepoState
 			if err != nil {
 				return skerr.Wrap(err)
 			}
-			for _, casSpec := range cfg.CasSpecs {
+			uploadCtx, cancel := context.WithTimeout(rbe.WithFileMetadataCache(ctx), casUploadsTimeout)
+			defer cancel()
+			for name, casSpec := range cfg.CasSpecs {
 				if casSpec.Digest == "" {
 					root := filepath.Join(co.Dir(), casSpec.Root)
-					digest, err := c.rbeCas.Upload(ctx, root, casSpec.Paths, casSpec.Excludes)
+					digest, err := c.rbeCas.Upload(uploadCtx, root, casSpec.Paths, casSpec.Excludes)
 					if err != nil {
-						return skerr.Wrap(err)
+						return skerr.Wrapf(err, "uploading CAS spec %q", name)
 					}
 					casSpec.Digest = digest
 				}

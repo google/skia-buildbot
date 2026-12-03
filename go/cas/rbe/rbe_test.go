@@ -8,15 +8,165 @@ package rbe
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	sdkclient "github.com/bazelbuild/remote-apis-sdks/go/pkg/client"
+	"github.com/bazelbuild/remote-apis-sdks/go/pkg/command"
 	"github.com/bazelbuild/remote-apis-sdks/go/pkg/digest"
+	"github.com/bazelbuild/remote-apis-sdks/go/pkg/filemetadata"
+	"github.com/bazelbuild/remote-apis-sdks/go/pkg/uploadinfo"
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.skia.org/infra/go/cas/rbe/mocks"
 	"go.skia.org/infra/go/testutils"
 )
+
+func setupRealMerkleTreeMock(mockClient *mocks.RBEClient) {
+	realClient := &sdkclient.Client{}
+	mockClient.On(
+		"ComputeMerkleTree",
+		testutils.AnyContext,
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("*command.InputSpec"),
+		mock.Anything,
+	).Return(func(ctx context.Context, execRoot, workingDir, remoteWorkingDir string, is *command.InputSpec, c filemetadata.Cache) (digest.Digest, []*uploadinfo.Entry, *sdkclient.TreeStats, error) {
+		return realClient.ComputeMerkleTree(ctx, execRoot, workingDir, remoteWorkingDir, is, c)
+	})
+}
+
+func TestUpload_SharedFileMetadataCache(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "a"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "b"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a", "one.txt"), []byte("one"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a", "two.txt"), []byte("two"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b", "three.txt"), []byte("three"), 0644))
+
+	mockClient := &mocks.RBEClient{}
+	setupRealMerkleTreeMock(mockClient)
+	// First upload: root dir + a/ + b/ + 3 files = 6 entries.
+	mockClient.On("UploadIfMissing", testutils.AnyContext, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return([]digest.Digest{}, int64(0), nil).Once()
+	// Second upload: a/ root dir + 2 files = 3 entries.
+	mockClient.On("UploadIfMissing", testutils.AnyContext, mock.Anything, mock.Anything, mock.Anything).Return([]digest.Digest{}, int64(0), nil).Once()
+	client := &Client{client: mockClient}
+
+	ctx := WithFileMetadataCache(context.Background())
+	mdCache := FileMetadataCacheFromContext(ctx)
+	require.NotNil(t, mdCache)
+
+	// First upload walks both a/ and b/.
+	d1, err := client.Upload(ctx, dir, []string{"a", "b"}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, d1)
+	missesAfterFirst := mdCache.GetCacheMisses()
+	hitsAfterFirst := mdCache.GetCacheHits()
+	require.Greater(t, missesAfterFirst, uint64(0))
+
+	// Second upload uses a different root pointing into the overlapping a/
+	// subtree; all entries should hit the shared cache with zero new misses.
+	d2, err := client.Upload(ctx, filepath.Join(dir, "a"), []string{"."}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, d2)
+	require.NotEqual(t, d1, d2)
+	require.Equal(t, missesAfterFirst, mdCache.GetCacheMisses())
+	require.Greater(t, mdCache.GetCacheHits(), hitsAfterFirst)
+	mockClient.AssertExpectations(t)
+}
+
+func TestUpload_SeparateContextsIsolateFileMetadataCache(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("hello"), 0644))
+
+	mockClient := &mocks.RBEClient{}
+	setupRealMerkleTreeMock(mockClient)
+	// Each upload: root dir + file.txt = 2 entries.
+	mockClient.On("UploadIfMissing", testutils.AnyContext, mock.Anything, mock.Anything).Return([]digest.Digest{}, int64(0), nil).Twice()
+	client := &Client{client: mockClient}
+
+	ctx1 := WithFileMetadataCache(context.Background())
+	_, err := client.Upload(ctx1, dir, []string{"file.txt"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), FileMetadataCacheFromContext(ctx1).GetCacheMisses())
+
+	ctx2 := WithFileMetadataCache(context.Background())
+	_, err = client.Upload(ctx2, dir, []string{"file.txt"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, uint64(0), FileMetadataCacheFromContext(ctx2).GetCacheHits())
+	require.Equal(t, uint64(1), FileMetadataCacheFromContext(ctx2).GetCacheMisses())
+	mockClient.AssertExpectations(t)
+}
+
+func TestUpload_CancelledContextBeforeStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	mockClient := &mocks.RBEClient{}
+	client := &Client{client: mockClient}
+
+	_, err := client.Upload(ctx, t.TempDir(), []string{"."}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	mockClient.AssertNotCalled(t, "ComputeMerkleTree", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	mockClient.AssertNotCalled(t, "UploadIfMissing", mock.Anything, mock.Anything)
+}
+
+func TestUpload_ContextCancelledBeforeTreeWalk_ErrorNotCached(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "file.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("hello"), 0644))
+
+	ctx, cancel := context.WithCancel(WithFileMetadataCache(context.Background()))
+	realClient := &sdkclient.Client{}
+	mockClient := &mocks.RBEClient{}
+	mockClient.On(
+		"ComputeMerkleTree",
+		testutils.AnyContext,
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("*command.InputSpec"),
+		mock.Anything,
+	).Return(func(ctx context.Context, execRoot, workingDir, remoteWorkingDir string, is *command.InputSpec, c filemetadata.Cache) (digest.Digest, []*uploadinfo.Entry, *sdkclient.TreeStats, error) {
+		cancel()
+		return realClient.ComputeMerkleTree(ctx, execRoot, workingDir, remoteWorkingDir, is, c)
+	})
+	client := &Client{client: mockClient}
+
+	_, err := client.Upload(ctx, dir, []string{"file.txt"}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	mockClient.AssertNotCalled(t, "UploadIfMissing", mock.Anything, mock.Anything)
+
+	// Verify the cancellation error was not cached in the underlying cache.
+	md := FileMetadataCacheFromContext(ctx).Get(filePath)
+	require.NoError(t, md.Err)
+	require.NotEqual(t, digest.Empty, md.Digest)
+}
+
+func TestUpload_ContextCancelledAfterComputeMerkleTree(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	mockClient := &mocks.RBEClient{}
+	mockClient.On(
+		"ComputeMerkleTree",
+		testutils.AnyContext,
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("string"),
+		mock.AnythingOfType("*command.InputSpec"),
+		mock.Anything,
+	).Return(func(ctx context.Context, execRoot, workingDir, remoteWorkingDir string, is *command.InputSpec, c filemetadata.Cache) (digest.Digest, []*uploadinfo.Entry, *sdkclient.TreeStats, error) {
+		cancel()
+		return digest.Empty, nil, &sdkclient.TreeStats{}, nil
+	})
+	client := &Client{client: mockClient}
+
+	_, err := client.Upload(ctx, t.TempDir(), []string{"."}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	mockClient.AssertNotCalled(t, "UploadIfMissing", mock.Anything, mock.Anything)
+}
 
 func TestMerge_FailingDigest_Mock(t *testing.T) {
 	var dirs []*remoteexecution.Directory

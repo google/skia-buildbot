@@ -106,6 +106,9 @@ func (c *Client) Upload(ctx context.Context, root string, paths, excludes []stri
 	span.AddAttributes(trace.Int64Attribute("num_paths", int64(len(paths))))
 	span.AddAttributes(trace.Int64Attribute("num_excludes", int64(len(excludes))))
 	defer span.End()
+	if err := ctx.Err(); err != nil {
+		return "", skerr.Wrap(err)
+	}
 	ex := make([]*command.InputExclusion, 0, len(excludes))
 	for _, regex := range excludes {
 		ex = append(ex, &command.InputExclusion{
@@ -117,8 +120,22 @@ func (c *Client) Upload(ctx context.Context, root string, paths, excludes []stri
 		Inputs:          paths,
 		InputExclusions: ex,
 	}
-	rootDigest, entries, _, err := c.client.ComputeMerkleTree(ctx, root, "" /* =workingDir */, "" /* =remoteWorkingDir */, &is, filemetadata.NewNoopCache())
+	// Reuse a batch-scoped cache when opted in via WithFileMetadataCache; keeping
+	// it on ctx rather than Client avoids unbounded growth and stale entries on a
+	// long-lived Client without changing the cas.CAS interface.
+	mdCache := FileMetadataCacheFromContext(ctx)
+	if mdCache == nil {
+		mdCache = newLocalFileMetadataCache()
+	}
+	mdCache = &ctxFileMetadataCache{
+		Cache: mdCache,
+		ctx:   ctx,
+	}
+	rootDigest, entries, _, err := c.client.ComputeMerkleTree(ctx, root, "" /* =workingDir */, "" /* =remoteWorkingDir */, &is, mdCache)
 	if err != nil {
+		return "", skerr.Wrap(err)
+	}
+	if err := ctx.Err(); err != nil {
 		return "", skerr.Wrap(err)
 	}
 	if _, _, err := c.client.UploadIfMissing(ctx, entries...); err != nil {

@@ -3,13 +3,17 @@ load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "rbe",
-    srcs = ["rbe.go"],
+    srcs = [
+        "filemetadata_cache.go",
+        "rbe.go",
+    ],
     importpath = "go.skia.org/infra/go/cas/rbe",
     visibility = ["//visibility:public"],
     deps = [
         "//go/cas",
         "//go/skerr",
         "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:remote_execution_go_proto",
+        "@com_github_bazelbuild_remote_apis_sdks//go/pkg/cache",
         "@com_github_bazelbuild_remote_apis_sdks//go/pkg/client",
         "@com_github_bazelbuild_remote_apis_sdks//go/pkg/command",
         "@com_github_bazelbuild_remote_apis_sdks//go/pkg/digest",
@@ -35,7 +39,11 @@ go_test(
         "//go/deepequal/assertdeep",
         "//go/testutils",
         "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:remote_execution_go_proto",
+        "@com_github_bazelbuild_remote_apis_sdks//go/pkg/client",
+        "@com_github_bazelbuild_remote_apis_sdks//go/pkg/command",
         "@com_github_bazelbuild_remote_apis_sdks//go/pkg/digest",
+        "@com_github_bazelbuild_remote_apis_sdks//go/pkg/filemetadata",
+        "@com_github_bazelbuild_remote_apis_sdks//go/pkg/uploadinfo",
         "@com_github_stretchr_testify//mock",
         "@com_github_stretchr_testify//require",
         "@org_golang_google_api//compute/v1:compute",

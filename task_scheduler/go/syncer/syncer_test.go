@@ -162,6 +162,31 @@ func TestTempGitRepoParallel(t *testing.T) {
 	wg.Wait()
 }
 
+func TestNew_TempDirUnderWorkdirAndCleanedOnStartup(t *testing.T) {
+	ctx := context.Background()
+	wd := t.TempDir()
+	wantTmpDir := filepath.Join(wd, "tmp", "task-scheduler-syncer")
+	staleFile := filepath.Join(wantTmpDir, "stale-checkout", "file.txt")
+	require.NoError(t, os.MkdirAll(filepath.Dir(staleFile), os.ModePerm))
+	require.NoError(t, os.WriteFile(staleFile, []byte("stale"), 0644))
+
+	s, err := New(ctx, nil, "", wd, 1, false)
+	require.NoError(t, err)
+	defer testutils.AssertCloses(t, s)
+
+	require.Equal(t, wantTmpDir, s.tmpDir)
+	info, err := os.Stat(wantTmpDir)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	_, err = os.Stat(staleFile)
+	require.True(t, os.IsNotExist(err))
+}
+
+func TestNew_EmptyWorkdirReturnsError(t *testing.T) {
+	_, err := New(context.Background(), nil, "", "", 1, false)
+	require.ErrorContains(t, err, "workdir must be non-empty")
+}
+
 func TestCleanupGitCaches_RemovesShallowAndStaleWorkerDirs(t *testing.T) {
 	wd := t.TempDir()
 	mustWrite := func(rel string) string {
