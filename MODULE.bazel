@@ -848,13 +848,13 @@ cipd.download_http(
     name = "kitchen",
     cipd_package = "infra/tools/luci/kitchen/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "f693963fc43def2cd8c2ba3a61c1fda50ee25df164618f97bf3c562a5e7f0e32",
-        "linux-arm64": "8f31a339e0da22f5cde0061cc8af38d1a6803f3d752a30f52bfedb9883c2f923",
-        "mac-amd64": "f90134542a58cebba34f42eef2be2717d79da00d33c0ce44af4b8b15786b9fca",
-        "mac-arm64": "f83d9987e3d58bbada9c803f9dca4bae5b8e019c2112a757cdf8dd9278631723",
-        "windows-amd64": "0c1a0f57c33b8608d66600cd563ac0737766c012373d0846c9971108f43479a0",
+        "linux-amd64": "b0640c46b2f9fb98bf867395ab2a600da376a5c9a797a45a4e72522f2eee4bdd",
+        "linux-arm64": "b33df35f6d7c6f554de9f33e9e66409a6702f2d4a6df2a6ed398e1187416a548",
+        "mac-amd64": "9a967d95a380f00b0db645d2fb122982845745af2cacf4bf9a1b74b80f9267cc",
+        "mac-arm64": "7c1225ce418a06103de04e0aedb3cd5ac1653b1c06d509c586d7e4fc3dd2a1c2",
+        "windows-amd64": "70c8c79d2bd611383c21bae51658b741265629055829e90a8166e891c8b8e3c1",
     },
-    tag = "git_revision:8662e8091abf82c148fe93c111ad73acaf125892",
+    tag = "git_revision:d93c25c3716ff1c3c236efad37315db9a5636a70",
 )
 use_repo(cipd, "bazel_build_all_linux-arm64", "bazel_build_all_mac-amd64", "bazel_build_all_mac-arm64", "bazel_build_all_windows-amd64", "bazel_test_all_linux-arm64", "bazel_test_all_mac-amd64", "bazel_test_all_mac-arm64", "bazel_test_all_windows-amd64", "cipd_linux-arm64", "cipd_mac-amd64", "cipd_mac-arm64", "cipd_windows-amd64", "command_wrapper_linux-arm64", "command_wrapper_mac-amd64", "command_wrapper_mac-arm64", "command_wrapper_windows-amd64", "cpython3_linux-arm64", "cpython3_mac-amd64", "cpython3_mac-arm64", "cpython3_windows-amd64", "docker-credential-luci_linux-arm64", "docker-credential-luci_mac-amd64", "docker-credential-luci_mac-arm64", "docker-credential-luci_windows-amd64", "git-credential-luci_linux-arm64", "git-credential-luci_mac-amd64", "git-credential-luci_mac-arm64", "git-credential-luci_windows-amd64", "git_linux-arm64", "git_mac-amd64", "git_mac-arm64", "git_wrapper_linux-arm64", "git_wrapper_mac-amd64", "git_wrapper_mac-arm64", "git_wrapper_windows-amd64", "goldctl_linux-arm64", "goldctl_mac-amd64", "goldctl_mac-arm64", "goldctl_windows-amd64", "isolate_linux-arm64", "isolate_mac-amd64", "isolate_mac-arm64", "isolate_windows-amd64", "kitchen_linux-amd64", "kitchen_linux-arm64", "kitchen_mac-amd64", "kitchen_mac-arm64", "kitchen_windows-amd64", "luci-auth_linux-arm64", "luci-auth_mac-amd64", "luci-auth_mac-arm64", "luci-auth_windows-amd64", "lucicfg_linux-arm64", "lucicfg_mac-amd64", "lucicfg_mac-arm64", "lucicfg_windows-amd64", "presubmit_linux-arm64", "presubmit_mac-amd64", "presubmit_mac-arm64", "presubmit_windows-amd64", "swarming_linux-arm64", "swarming_mac-amd64", "swarming_mac-arm64", "swarming_windows-amd64", "vpython3_linux-arm64", "vpython3_mac-amd64", "vpython3_mac-arm64", "vpython3_windows-amd64")
 
