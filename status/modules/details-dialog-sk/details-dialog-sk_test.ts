@@ -19,6 +19,7 @@ describe('details-dialog-sk', () => {
       treeStatusBaseUrl: 'https://example.com/treestatus',
       logsUrlTemplate:
         'https://ci.chromium.org/raw/build/logs.chromium.org/{{LogsProject}}/{{TaskID}}/+/annotations',
+      taskDriverUrl: 'https://td.example.com',
       taskSchedulerUrl: 'https://example.com/ts',
       defaultRepo: 'skia',
       repos: new Map([['skia', 'https://skia.googlesource.com/skia/+show/']]),
@@ -104,7 +105,70 @@ describe('details-dialog-sk', () => {
     expect($('table.blamelist tr', element)).to.have.length(2);
     expect($('table.comments tr.comment', element)).to.have.length(1);
 
-    expect($$('h3 a', element)).to.have.property('href', 'https://task-driver.skia.org/td/999990');
+    expect($$('h3 a', element)).to.have.property('href', 'https://td.example.com/td/999990');
+    expect($$('task-driver-sk', element)).to.have.property(
+      'taskSchedulerUrl',
+      'https://example.com/ts'
+    );
+  });
+
+  it('falls back to logsUrl when taskDriverUrl is empty', async () => {
+    SetTestSettings({
+      swarmingUrl: 'https://example-swarming.appspot.com',
+      treeStatusBaseUrl: 'https://example.com/treestatus',
+      logsUrlTemplate:
+        'https://ci.chromium.org/raw/build/logs.chromium.org/{{LogsProject}}/{{TaskID}}/+/annotations',
+      taskDriverUrl: '',
+      taskSchedulerUrl: 'https://example.com/ts',
+      defaultRepo: 'skia',
+      repos: new Map([['skia', 'https://skia.googlesource.com/skia/+show/']]),
+      repoToProject: new Map([['skia', 'skia']]),
+    });
+    fetchMock.get('path:/json/task-summary/999990', {
+      status: 404,
+      body: { error: 'Not Found' },
+    });
+    fetchMock.get('path:/json/td/999990', taskDriverData);
+    element.displayTask(task, [comment], commitsByHash);
+    await fetchMock.flush(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect($('task-driver-sk', element)).to.have.length(1);
+    expect($$('h3 a', element)).to.have.property(
+      'href',
+      'https://ci.chromium.org/raw/build/logs.chromium.org/skia/1234561/+/annotations'
+    );
+  });
+
+  it('trims trailing slashes from taskDriverUrl and taskSchedulerUrl', async () => {
+    SetTestSettings({
+      swarmingUrl: 'https://example-swarming.appspot.com',
+      treeStatusBaseUrl: 'https://example.com/treestatus',
+      logsUrlTemplate:
+        'https://ci.chromium.org/raw/build/logs.chromium.org/{{LogsProject}}/{{TaskID}}/+/annotations',
+      taskDriverUrl: 'https://td.example.com///',
+      taskSchedulerUrl: 'https://example.com/ts///',
+      defaultRepo: 'skia',
+      repos: new Map([['skia', 'https://skia.googlesource.com/skia/+show/']]),
+      repoToProject: new Map([['skia', 'skia']]),
+    });
+    fetchMock.get('path:/json/task-summary/999990', {
+      status: 404,
+      body: { error: 'Not Found' },
+    });
+    fetchMock.get('path:/json/td/999990', taskDriverData);
+    element.displayTask(task, [comment], commitsByHash);
+    const hrefs = Array.from(element.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).to.include('https://example.com/ts/task/999990');
+
+    await fetchMock.flush(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect($$('h3 a', element)).to.have.property('href', 'https://td.example.com/td/999990');
+    expect($$('task-driver-sk', element)).to.have.property(
+      'taskSchedulerUrl',
+      'https://example.com/ts'
+    );
   });
 
   it('displays tasks with summary and taskdriver', async () => {
@@ -125,7 +189,7 @@ describe('details-dialog-sk', () => {
     expect($('table.blamelist tr', element)).to.have.length(2);
     expect($('table.comments tr.comment', element)).to.have.length(1);
 
-    expect($$('h3 a', element)).to.have.property('href', 'https://task-driver.skia.org/td/999990');
+    expect($$('h3 a', element)).to.have.property('href', 'https://td.example.com/td/999990');
   });
 
   it('displays taskspec', () => {

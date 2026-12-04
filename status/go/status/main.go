@@ -122,6 +122,8 @@ var (
 	repoUrls                    = common.NewMultiStringFlag("repo", nil, "Repositories to query for status.")
 	resourcesDir                = flag.String("resources_dir", "", "The directory to find templates, JS, and CSS files. If blank the current directory will be used.")
 	swarmingUrl                 = flag.String("swarming_url", "https://chromium-swarm.appspot.com", "URL of the Swarming server.")
+	taskDriverBtInstance        = flag.String("task_driver_bigtable_instance", "staging", "BigTable instance to use for Task Driver data.")
+	taskDriverUrl               = flag.String("task_driver_url", "https://task-driver.skia.org", "URL of the Task Driver server. If empty, task links fall back to logs URL.")
 	taskLogsUrlTemplate         = flag.String("task_logs_url_template", "https://ci.chromium.org/raw/build/logs.chromium.org/{{LogsProject}}/{{TaskID}}/+/annotations", "Template URL for direct link to logs, with {{LogsProject}} and {{TaskID}} as placeholders.")
 	taskSchedulerUrl            = flag.String("task_scheduler_url", "https://task-scheduler.skia.org", "URL of the Task Scheduler server.")
 	testing                     = flag.Bool("testing", false, "Set to true for locally testing rules. No email will be sent.")
@@ -208,6 +210,7 @@ func sseHandler(w http.ResponseWriter, _ *http.Request) {
 		SwarmingURL       string
 		TreeStatusBaseURL string
 		LogsURLTemplate   string
+		TaskDriverURL     string
 		TaskSchedulerURL  string
 		DefaultRepo       string
 		// Repo name to repo URL.
@@ -219,6 +222,7 @@ func sseHandler(w http.ResponseWriter, _ *http.Request) {
 		SwarmingURL:       *swarmingUrl,
 		TreeStatusBaseURL: *treeStatusBaseUrl,
 		LogsURLTemplate:   *taskLogsUrlTemplate,
+		TaskDriverURL:     *taskDriverUrl,
 		TaskSchedulerURL:  *taskSchedulerUrl,
 		DefaultRepo:       defaultRepo,
 		Repos:             repoURLsByName,
@@ -245,6 +249,7 @@ func capacityHandler(w http.ResponseWriter, _ *http.Request) {
 		Title            string
 		SwarmingURL      string
 		LogsURLTemplate  string
+		TaskDriverURL    string
 		TaskSchedulerURL string
 		DefaultRepo      string
 		// Repo name to repo URL.
@@ -257,6 +262,7 @@ func capacityHandler(w http.ResponseWriter, _ *http.Request) {
 		// support for multiple Swarming servers.
 		SwarmingURL:      *swarmingUrl,
 		LogsURLTemplate:  *taskLogsUrlTemplate,
+		TaskDriverURL:    *taskDriverUrl,
 		TaskSchedulerURL: *taskSchedulerUrl,
 		DefaultRepo:      defaultRepo,
 		Repos:            repoURLsByName,
@@ -522,12 +528,11 @@ func main() {
 	})
 
 	// Create the TaskDriver DB.
-	taskDriverBtInstance := "staging" // Task Drivers aren't in prod yet.
-	taskDriverDb, err = bigtable_db.NewBigTableDB(ctx, *btProject, taskDriverBtInstance, ts)
+	taskDriverDb, err = bigtable_db.NewBigTableDB(ctx, *btProject, *taskDriverBtInstance, ts)
 	if err != nil {
 		sklog.Fatal(err)
 	}
-	taskDriverLogs, err = logs.NewLogsManager(ctx, *btProject, taskDriverBtInstance, ts)
+	taskDriverLogs, err = logs.NewLogsManager(ctx, *btProject, *taskDriverBtInstance, ts)
 	if err != nil {
 		sklog.Fatal(err)
 	}
@@ -560,6 +565,7 @@ func orphanedTasksMachinesHandler(w http.ResponseWriter, _ *http.Request) {
 		Title            string
 		SwarmingURL      string
 		LogsURLTemplate  string
+		TaskDriverURL    string
 		TaskSchedulerURL string
 		DefaultRepo      string
 		Repos            map[string]string
@@ -568,6 +574,7 @@ func orphanedTasksMachinesHandler(w http.ResponseWriter, _ *http.Request) {
 		Title:            "Orphaned Tasks/Machines",
 		SwarmingURL:      *swarmingUrl,
 		LogsURLTemplate:  *taskLogsUrlTemplate,
+		TaskDriverURL:    *taskDriverUrl,
 		TaskSchedulerURL: *taskSchedulerUrl,
 		DefaultRepo:      defaultRepo,
 		Repos:            repoURLsByName,

@@ -48,15 +48,16 @@ const (
 
 var (
 	// Flags.
-	btInstance   = flag.String("bigtable_instance", "", "BigTable instance to use.")
-	btProject    = flag.String("bigtable_project", "", "GCE project to use for BigTable.")
-	host         = flag.String("host", "localhost", "HTTP service host")
-	local        = flag.Bool("local", false, "Running locally if true. As opposed to in production.")
-	port         = flag.String("port", ":8000", "HTTP service port (e.g., ':8000')")
-	project      = flag.String("project_id", "", "GCE Project ID")
-	promPort     = flag.String("prom_port", ":20000", "Metrics service address (e.g., ':10110')")
-	resourcesDir = flag.String("resources_dir", "./dist", "The directory to find templates, JS, and CSS files. If blank the \"dist\" subdirectory of the current directory will be used.")
-	hang         = flag.Bool("hang", false, "hang")
+	btInstance       = flag.String("bigtable_instance", "", "BigTable instance to use.")
+	btProject        = flag.String("bigtable_project", "", "GCE project to use for BigTable.")
+	host             = flag.String("host", "localhost", "HTTP service host")
+	local            = flag.Bool("local", false, "Running locally if true. As opposed to in production.")
+	port             = flag.String("port", ":8000", "HTTP service port (e.g., ':8000')")
+	project          = flag.String("project_id", "", "GCE Project ID")
+	promPort         = flag.String("prom_port", ":20000", "Metrics service address (e.g., ':10110')")
+	resourcesDir     = flag.String("resources_dir", "./dist", "The directory to find templates, JS, and CSS files. If blank the \"dist\" subdirectory of the current directory will be used.")
+	taskSchedulerUrl = flag.String("task_scheduler_url", "https://task-scheduler.skia.org", "URL of the Task Scheduler server.")
+	hang             = flag.Bool("hang", false, "hang")
 
 	// Database used for storing and retrieving Task Drivers.
 	d db.DB
@@ -212,11 +213,13 @@ func taskDriverHandler(w http.ResponseWriter, r *http.Request) {
 		taskName = disp.StepDisplay.Name
 	}
 	page := struct {
-		TaskName string
-		TaskJson string
+		TaskName         string
+		TaskJson         string
+		TaskSchedulerURL string
 	}{
-		TaskName: taskName,
-		TaskJson: string(b),
+		TaskName:         taskName,
+		TaskJson:         string(b),
+		TaskSchedulerURL: *taskSchedulerUrl,
 	}
 	w.Header().Set("Content-Type", "text/html")
 	if err := tdTemplate.Execute(w, page); err != nil {

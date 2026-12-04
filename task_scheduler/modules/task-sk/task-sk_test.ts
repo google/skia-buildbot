@@ -67,4 +67,24 @@ describe('task-sk', () => {
     expect(element.textContent).to.include('Failed Task Summary');
     expect(element.textContent).to.include('bot died');
   });
+
+  it('propagates default, custom, and empty taskDriverUrl to task-graph-sk', async () => {
+    element.rpc = new FakeTaskSchedulerService();
+    element.taskID = task0.id;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(element.querySelector('task-graph-sk a.task')!.getAttribute('href')).to.match(
+      /^https:\/\/task-driver\.skia\.org\/td\//
+    );
+
+    element.taskDriverUrl = 'https://skia-task-driver.corp.goog/';
+    expect(element.querySelector('task-graph-sk a.task')!.getAttribute('href')).to.match(
+      /^https:\/\/skia-task-driver\.corp\.goog\/td\//
+    );
+
+    element.taskDriverUrl = '';
+    expect(element.querySelector('task-graph-sk a.task')!.getAttribute('href')).to.match(
+      /^https:\/\/chromium-swarm\.appspot\.com\/task\?id=/
+    );
+  });
 });

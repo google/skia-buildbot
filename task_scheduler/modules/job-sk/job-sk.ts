@@ -23,7 +23,7 @@ import {
   TaskStatus,
 } from '../rpc';
 import { jsonOrThrow } from '../../../infra-sk/modules/jsonOrThrow';
-import { TaskGraphSk } from '../task-graph-sk/task-graph-sk';
+import { TaskGraphSk, getTaskDriverUrl } from '../task-graph-sk/task-graph-sk';
 import '../task-graph-sk';
 import '../../../infra-sk/modules/human-date-sk';
 import { taskSummaryRows, TaskSummary } from '../../../infra-sk/modules/task-summary';
@@ -198,7 +198,7 @@ export class JobSk extends ElementSk {
 
     <div>
       <h2>Tasks</h2>
-      <task-graph-sk></task-graph-sk>
+      <task-graph-sk task-driver-url="${ele.taskDriverUrl}"></task-graph-sk>
     </div>
 
     ${ele.failedTasks && ele.failedTasks.length > 0
@@ -266,6 +266,19 @@ export class JobSk extends ElementSk {
   set jobID(jobID: string) {
     this.setAttribute('job-id', jobID);
     this.reload();
+  }
+
+  get taskDriverUrl(): string {
+    return getTaskDriverUrl(this);
+  }
+
+  set taskDriverUrl(url: string) {
+    this.setAttribute('task-driver-url', url);
+    if (this.job) {
+      this._render();
+      const graph = $$<TaskGraphSk>('task-graph-sk', this);
+      graph?.draw([this.job]);
+    }
   }
 
   get rpc(): TaskSchedulerService | null {

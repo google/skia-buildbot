@@ -119,7 +119,7 @@ export class TaskDriverSk extends HTMLElement {
                 ? propLine(
                     'Task Scheduler',
                     html`
-                      <a href="https://task-scheduler.skia.org/task/${s.taskId}" target="_blank"
+                      <a href="${ele.taskSchedulerUrl}/task/${s.taskId}" target="_blank"
                         >${s.taskId}</a
                       >
                     `
@@ -199,7 +199,7 @@ export class TaskDriverSk extends HTMLElement {
           ${showLaunch
             ? html`
                 <div class="horiz">
-                  <a href="https://task-driver.skia.org/td/${ele._data.taskId}" target="_blank">
+                  <a href="/td/${ele._data.taskId}" target="_blank">
                     <launch-icon-sk></launch-icon-sk>
                   </a>
                 </div>
@@ -217,6 +217,7 @@ export class TaskDriverSk extends HTMLElement {
 
   connectedCallback(): void {
     upgradeProperty(this, 'data');
+    upgradeProperty(this, 'taskSchedulerUrl');
     this.render();
   }
 
@@ -369,6 +370,18 @@ export class TaskDriverSk extends HTMLElement {
     } else {
       this.removeAttribute('embedded');
     }
+    this.render();
+  }
+
+  get taskSchedulerUrl(): string {
+    return (this.getAttribute('task-scheduler-url') || 'https://task-scheduler.skia.org').replace(
+      /\/+$/,
+      ''
+    );
+  }
+
+  set taskSchedulerUrl(url: string) {
+    this.setAttribute('task-scheduler-url', url);
     this.render();
   }
 

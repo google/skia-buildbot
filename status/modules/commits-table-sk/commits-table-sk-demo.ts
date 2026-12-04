@@ -11,6 +11,7 @@ resp.update!.commits = sameTimestamp;
 SetupMocks().expectGetIncrementalCommits(resp);
 SetTestSettings({
   swarmingUrl: 'example.com/swarming',
+  taskDriverUrl: 'example.com/td',
   taskSchedulerUrl: 'example.com/ts',
   treeStatusBaseUrl: 'example.com/treestatus',
   logsUrlTemplate: 'https://ci.chromium.org/raw/build/logs.chromium.org/skia/TASKID/+/annotations',

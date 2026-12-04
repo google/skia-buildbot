@@ -36,6 +36,7 @@ describe('commits-table-sk', () => {
     treeStatusBaseUrl: 'https://example.com/treestatus',
     logsUrlTemplate:
       'https://ci.chromium.org/raw/build/logs.chromium.org/{{LogsProject}}/{{TaskID}}/+/annotations',
+    taskDriverUrl: 'https://example.com/td',
     taskSchedulerUrl: 'https://example.com/ts',
     defaultRepo: 'skia',
     repos: new Map([

@@ -22,7 +22,7 @@ import {
   GetTaskResponse,
   GetJobResponse,
 } from '../rpc';
-import { TaskGraphSk } from '../task-graph-sk/task-graph-sk';
+import { TaskGraphSk, getTaskDriverUrl } from '../task-graph-sk/task-graph-sk';
 import '../task-graph-sk';
 import '../../../infra-sk/modules/human-date-sk';
 import { taskSummaryRows, TaskSummary } from '../../../infra-sk/modules/task-summary';
@@ -124,7 +124,7 @@ export class TaskSk extends ElementSk {
 
     <div class="container">
       <h2>Context</h2>
-      <task-graph-sk></task-graph-sk>
+      <task-graph-sk task-driver-url="${ele.taskDriverUrl}"></task-graph-sk>
     </div>
 
     ${ele.summary
@@ -180,6 +180,19 @@ export class TaskSk extends ElementSk {
 
   set swarming(swarming: string) {
     this.setAttribute('swarming', swarming);
+  }
+
+  get taskDriverUrl(): string {
+    return getTaskDriverUrl(this);
+  }
+
+  set taskDriverUrl(url: string) {
+    this.setAttribute('task-driver-url', url);
+    if (this.task) {
+      this._render();
+      const graph = $$<TaskGraphSk>('task-graph-sk', this);
+      graph?.draw(this.jobs, this.task);
+    }
   }
 
   get rpc(): TaskSchedulerService | null {

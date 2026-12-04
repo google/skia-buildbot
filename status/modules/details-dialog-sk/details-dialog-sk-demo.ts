@@ -15,6 +15,7 @@ SetTestSettings({
   treeStatusBaseUrl: 'example.com/treestatus',
   logsUrlTemplate:
     'https://ci.chromium.org/raw/build/logs.chromium.org/skia/{{TaskID}}/+/annotations',
+  taskDriverUrl: 'example.com/td',
   taskSchedulerUrl: 'example.com/ts',
   defaultRepo: 'skia',
   repos: new Map([['skia', 'https://skia.googlesource.com/skia/+show/']]),

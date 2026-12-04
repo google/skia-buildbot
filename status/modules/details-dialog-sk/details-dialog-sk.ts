@@ -17,7 +17,13 @@ import { escapeAndLinkify } from '../../../infra-sk/modules/linkify';
 import { Commit } from '../util';
 import { Task, Comment } from '../rpc';
 import { CommentData } from '../comments-sk/comments-sk';
-import { logsUrl, revisionUrlTemplate, swarmingUrl, taskSchedulerUrl } from '../settings';
+import {
+  logsUrl,
+  revisionUrlTemplate,
+  swarmingUrl,
+  taskDriverUrl,
+  taskSchedulerUrl,
+} from '../settings';
 
 import '../comments-sk';
 import '../../../elements-sk/modules/icons/close-icon-sk';
@@ -172,13 +178,18 @@ export class DetailsDialogSk extends ElementSk {
         <table class="task-info">
           ${until(summaryData.then(taskSummaryRows), html``)}
         </table>
-        <br /><task-driver-sk id="tdStatus" .data=${data} embedded></task-driver-sk>
+        <br /><task-driver-sk
+          id="tdStatus"
+          .data=${data}
+          .taskSchedulerUrl=${taskSchedulerUrl() || ''}
+          embedded></task-driver-sk>
       `;
     });
 
     const launchUrl = tdData.then((data) => {
-      if (data) {
-        return `https://task-driver.skia.org/td/${task.id}`;
+      const tdUrl = taskDriverUrl();
+      if (data && tdUrl) {
+        return `${tdUrl}/td/${task.id}`;
       }
       return logsUrl(this.repo, task.swarmingTaskId);
     });

@@ -28,6 +28,7 @@ describe('status-sk', () => {
       treeStatusBaseUrl: 'https://example.com/treestatus',
       logsUrlTemplate:
         'https://ci.chromium.org/raw/build/logs.chromium.org/skia/TASKID/+/annotations',
+      taskDriverUrl: 'example.com/td',
       taskSchedulerUrl: 'example.com/ts',
       defaultRepo: 'skia',
       repos: new Map([

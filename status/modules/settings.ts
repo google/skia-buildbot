@@ -13,6 +13,8 @@ class StatusSettings {
   // Url with '{{LogsProject}}' and '{{TaskID}}' as placeholders.
   public logsUrlTemplate: string = '';
 
+  public taskDriverUrl: string = '';
+
   public taskSchedulerUrl: string = '';
 
   public defaultRepo: string = '';
@@ -39,9 +41,14 @@ export function treeStatusBaseUrl() {
   return settings()?.treeStatusBaseUrl;
 }
 
+// taskDriverUrl: Base URL for linking to Task Driver data.
+export function taskDriverUrl() {
+  return settings()?.taskDriverUrl?.replace(/\/+$/, '');
+}
+
 // taskSchedulerUrl: Base URL for linking to Task Scheduler data.
 export function taskSchedulerUrl() {
-  return settings()?.taskSchedulerUrl;
+  return settings()?.taskSchedulerUrl?.replace(/\/+$/, '');
 }
 
 // logsUrl: Returns a logsUrl for the given taskId.

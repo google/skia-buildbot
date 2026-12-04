@@ -93,6 +93,7 @@ var (
 	repoUrls          = common.NewMultiStringFlag("repo", nil, "Repositories for which to schedule tasks.")
 	resourcesDir      = flag.String("resources-dir", "", "The directory to find templates, JS, and CSS files. If blank, assumes you're running inside a checkout and will attempt to find the resources relative to this source file.")
 	swarmingServers   = swarming_task_execution_v2.SwarmingServersFlag("swarming-server", fmt.Sprintf("Maps Swarming server to its associated realm and pools, eg. %q. The first is used as the default.", swarming_task_execution_v2.ExpectSwarmingServersFlagFormat))
+	taskDriverUrl     = flag.String("task-driver-url", "https://task-driver.skia.org", "URL of the Task Driver server. If empty, task links point directly to Swarming.")
 	timePeriod        = flag.String("time-window", "4d", "Time period to use for cache expiration.")
 	tracingProject    = flag.String("tracing-project", "", "GCP project where traces should be uploaded.")
 	promPort          = flag.String("prom-port", ":20000", "Metrics service address (e.g., ':10110')")
@@ -199,9 +200,11 @@ func jobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page := struct {
-		JobId string
+		JobId         string
+		TaskDriverURL string
 	}{
-		JobId: id,
+		JobId:         id,
+		TaskDriverURL: *taskDriverUrl,
 	}
 	if err := jobTemplate.Execute(w, page); err != nil {
 		httputils.ReportError(w, err, "Failed to execute template.", http.StatusInternalServerError)
@@ -270,9 +273,11 @@ func taskHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page := struct {
-		TaskId string
+		TaskId        string
+		TaskDriverURL string
 	}{
-		TaskId: id,
+		TaskId:        id,
+		TaskDriverURL: *taskDriverUrl,
 	}
 	if err := taskTemplate.Execute(w, page); err != nil {
 		httputils.ReportError(w, err, "Failed to execute template.", http.StatusInternalServerError)

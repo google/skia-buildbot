@@ -323,7 +323,11 @@ export class TaskGraphSk extends HTMLElement {
           <a
               class="task"
               target="_blank"
-              href="${TaskGraphSk.computeTaskLink(task.task!, task.taskSpec!.taskExecutor)}">
+              href="${TaskGraphSk.computeTaskLink(
+                task.task!,
+                task.taskSpec!.taskExecutor,
+                this.taskDriverUrl
+              )}">
             <rect
                 class="task ${task.task.id === selectedTask?.id ? 'emphasis' : ''} ${
                   taskStatusToClass[task.task!.status]
@@ -345,6 +349,14 @@ export class TaskGraphSk extends HTMLElement {
     );
   }
 
+  get taskDriverUrl(): string {
+    return getTaskDriverUrl(this);
+  }
+
+  set taskDriverUrl(url: string) {
+    this.setAttribute('task-driver-url', url);
+  }
+
   private static computeBotsLink(taskSpec: TaskSpecSummary): string {
     let link = `https://${taskSpec.taskExecutor}/botlist`;
     if (taskSpec.dimensions) {
@@ -360,16 +372,28 @@ export class TaskGraphSk extends HTMLElement {
     return link;
   }
 
-  private static computeTaskLink(task: TaskSummary, swarmingServer: string): string {
+  private static computeTaskLink(
+    task: TaskSummary,
+    swarmingServer: string,
+    taskDriverUrl: string
+  ): string {
     const swarmingLink = `https://${swarmingServer}/task?id=${task.swarmingTaskId}`;
-    return `https://task-driver.skia.org/td/${task.id}?ifNotFound=${encodeURIComponent(
-      swarmingLink
-    )}`;
+    if (!taskDriverUrl) {
+      return swarmingLink;
+    }
+    return `${taskDriverUrl}/td/${task.id}?ifNotFound=${encodeURIComponent(swarmingLink)}`;
   }
 
   private static computeTasksLink(taskSpec: TaskSpecSummary): string {
     return `https://${taskSpec.taskExecutor}/tasklist?f=sk_name-tag:${taskSpec.taskName}`;
   }
+}
+
+export const DEFAULT_TASK_DRIVER_URL = 'https://task-driver.skia.org';
+
+export function getTaskDriverUrl(ele: HTMLElement): string {
+  const attr = ele.getAttribute('task-driver-url');
+  return (attr === null ? DEFAULT_TASK_DRIVER_URL : attr).replace(/\/+$/, '');
 }
 
 define('task-graph-sk', TaskGraphSk);
