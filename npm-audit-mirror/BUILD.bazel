@@ -38,6 +38,13 @@ node_module_tar(
 )
 
 node_module_tar(
+    name = "npm_tar_tar",
+    mode = "a+rx",
+    package = "tar",
+    package_dir = "/usr/local/lib/node_modules/npm/node_modules/tar",
+)
+
+node_module_tar(
     name = "npm_postcss_selector_parser_tar",
     mode = "a+rx",
     package = "postcss-selector-parser",
@@ -75,6 +82,7 @@ skia_app_container(
         ":npm_brace_expansion_tar",
         ":npm_glob_tar",
         ":npm_minimatch_tar",
+        ":npm_tar_tar",
         ":npm_postcss_selector_parser_tar",
         ":npm_ip_address_tar",
         ":verdaccio_symlink",
