@@ -7,8 +7,13 @@ package cacher
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -150,11 +155,15 @@ func TestGetOrCacheRepoState_Unset_RBE_SharedCacheAndTimeout(t *testing.T) {
 	for _, task := range tasksCfg.Tasks {
 		task.CasSpec = "cas-1"
 	}
+	tasksCfg.Tasks[tcc_testutils.TestTaskName].CasSpec = "cas-2"
 	gb.Add(ctx, "infra/bots/tasks.json", testutils.MarshalIndentJSON(t, tasksCfg))
 	rs.Revision = gb.CommitMsg(ctx, "use multiple rbe-cas specs")
 
+	var mu sync.Mutex
 	var capturedCtxs []context.Context
 	captureCtx := func(args mock.Arguments) {
+		mu.Lock()
+		defer mu.Unlock()
 		capturedCtxs = append(capturedCtxs, args.Get(0).(context.Context))
 	}
 	cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{"somefile.txt"}, []string{rbe.ExcludeGitDir}).Run(captureCtx).Return("digest-1", nil)
@@ -265,4 +274,241 @@ func TestGetOrCacheRepoState_Tryjob_NotMergeable(t *testing.T) {
 	require.EqualError(t, task_cfg_cache.ErrNoSuchEntry, err.Error())
 	require.Nil(t, cachedErr)
 	require.Nil(t, cached)
+}
+
+func makeTasksCfgWithCasSpecs(numSpecs int) *specs.TasksCfg {
+	cfg := &specs.TasksCfg{
+		CasSpecs: make(map[string]*specs.CasSpec, numSpecs),
+		Tasks:    make(map[string]*specs.TaskSpec, numSpecs),
+		Jobs:     map[string]*specs.JobSpec{},
+	}
+	taskNames := make([]string, 0, numSpecs)
+	for i := 0; i < numSpecs; i++ {
+		specName := fmt.Sprintf("spec-%02d", i)
+		taskName := fmt.Sprintf("task-%02d", i)
+		cfg.CasSpecs[specName] = &specs.CasSpec{
+			Root:     ".",
+			Paths:    []string{specName + ".txt"},
+			Excludes: []string{rbe.ExcludeGitDir},
+		}
+		cfg.Tasks[taskName] = &specs.TaskSpec{
+			CasSpec:    specName,
+			Dimensions: []string{"pool:Skia", "os:Ubuntu"},
+		}
+		taskNames = append(taskNames, taskName)
+	}
+	cfg.Jobs["job"] = &specs.JobSpec{
+		Priority:  0.5,
+		TaskSpecs: taskNames,
+	}
+	return cfg
+}
+
+func TestGetOrCacheRepoState_ParallelCasUploadsAndSkipsUnreferenced(t *testing.T) {
+	ctx, c, tcc, cas, rs, gb, cleanup := setup(t)
+	defer cleanup()
+
+	const numUploadSpecs = maxConcurrentCasUploads + 2
+	tasksCfg := makeTasksCfgWithCasSpecs(numUploadSpecs)
+
+	// Reference spec-00 from a second task to verify it is only uploaded once.
+	tasksCfg.Tasks["task-00-dup"] = &specs.TaskSpec{
+		CasSpec:    "spec-00",
+		Dimensions: []string{"pool:Skia", "os:Ubuntu"},
+	}
+	tasksCfg.Jobs["job"].TaskSpecs = append(tasksCfg.Jobs["job"].TaskSpecs, "task-00-dup")
+
+	// Referenced spec with a pre-populated digest should not be re-uploaded.
+	tasksCfg.CasSpecs["preset"] = &specs.CasSpec{
+		Digest: rbe.EmptyDigest,
+	}
+	tasksCfg.Tasks["task-preset"] = &specs.TaskSpec{
+		CasSpec:    "preset",
+		Dimensions: []string{"pool:Skia", "os:Ubuntu"},
+	}
+	tasksCfg.Jobs["job"].TaskSpecs = append(tasksCfg.Jobs["job"].TaskSpecs, "task-preset")
+
+	// Unreferenced spec with an empty digest should be skipped entirely.
+	tasksCfg.CasSpecs["unused"] = &specs.CasSpec{
+		Root:     ".",
+		Paths:    []string{"unused.txt"},
+		Excludes: []string{rbe.ExcludeGitDir},
+	}
+
+	gb.Add(ctx, "infra/bots/tasks.json", testutils.MarshalIndentJSON(t, tasksCfg))
+	rs.Revision = gb.CommitMsg(ctx, "parallel cas specs")
+
+	barrier := make(chan struct{})
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	var arrived atomic.Int32
+
+	for i := 0; i < numUploadSpecs; i++ {
+		specName := fmt.Sprintf("spec-%02d", i)
+		expectedDigest := fmt.Sprintf("digest-%d", i)
+		cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{specName + ".txt"}, []string{rbe.ExcludeGitDir}).
+			Return(func(uploadCtx context.Context, _ string, _, _ []string) (string, error) {
+				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				if arrived.Add(1) == maxConcurrentCasUploads {
+					close(barrier)
+				}
+				select {
+				case <-barrier:
+					return expectedDigest, nil
+				case <-uploadCtx.Done():
+					return "", uploadCtx.Err()
+				case <-time.After(10 * time.Second):
+					return "", errors.New("timed out waiting for concurrent CAS uploads")
+				}
+			}).Once()
+	}
+
+	_, err := c.GetOrCacheRepoState(ctx, rs)
+	require.NoError(t, err)
+	require.Equal(t, int32(maxConcurrentCasUploads), maxInFlight.Load())
+	cas.AssertExpectations(t)
+
+	cached, cachedErr, err := tcc.Get(ctx, rs)
+	require.NoError(t, err)
+	require.Nil(t, cachedErr)
+	require.NotNil(t, cached)
+	for i := 0; i < numUploadSpecs; i++ {
+		specName := fmt.Sprintf("spec-%02d", i)
+		require.Equal(t, fmt.Sprintf("digest-%d", i), cached.CasSpecs[specName].Digest)
+	}
+	require.Equal(t, rbe.EmptyDigest, cached.CasSpecs["preset"].Digest)
+	require.Empty(t, cached.CasSpecs["unused"].Digest)
+}
+
+func TestGetOrCacheRepoState_CasUploadError_TransientAndCancel(t *testing.T) {
+	ctx, c, tcc, cas, rs, gb, cleanup := setup(t)
+	defer cleanup()
+
+	const numUploadSpecs = maxConcurrentCasUploads + 2
+	tasksCfg := makeTasksCfgWithCasSpecs(numUploadSpecs)
+	gb.Add(ctx, "infra/bots/tasks.json", testutils.MarshalIndentJSON(t, tasksCfg))
+	rs.Revision = gb.CommitMsg(ctx, "failing cas spec")
+
+	allStarted := make(chan struct{})
+	var arrived atomic.Int32
+	var canceledCount atomic.Int32
+
+	// Specs are launched in sorted order, so the first maxConcurrentCasUploads
+	// specs fill the worker limit. The remaining specs have no mock expectations
+	// and must not be uploaded once spec-00 cancels the errgroup context.
+	cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{"spec-00.txt"}, []string{rbe.ExcludeGitDir}).
+		Return(func(uploadCtx context.Context, _ string, _, _ []string) (string, error) {
+			if arrived.Add(1) == maxConcurrentCasUploads {
+				close(allStarted)
+			}
+			select {
+			case <-allStarted:
+				return "", errors.New("transient boom")
+			case <-uploadCtx.Done():
+				return "", uploadCtx.Err()
+			case <-time.After(10 * time.Second):
+				return "", errors.New("timed out waiting for sibling uploads to start")
+			}
+		}).Once()
+
+	for i := 1; i < maxConcurrentCasUploads; i++ {
+		specName := fmt.Sprintf("spec-%02d", i)
+		cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{specName + ".txt"}, []string{rbe.ExcludeGitDir}).
+			Return(func(uploadCtx context.Context, _ string, _, _ []string) (string, error) {
+				if arrived.Add(1) == maxConcurrentCasUploads {
+					close(allStarted)
+				}
+				select {
+				case <-uploadCtx.Done():
+					canceledCount.Add(1)
+					return "", uploadCtx.Err()
+				case <-time.After(10 * time.Second):
+					return "", errors.New("timed out waiting for context cancellation")
+				}
+			}).Once()
+	}
+
+	_, err := c.GetOrCacheRepoState(ctx, rs)
+	require.Error(t, err)
+	require.False(t, IsCachedError(err))
+	require.ErrorContains(t, err, `uploading CAS spec "spec-00"`)
+	require.ErrorContains(t, err, "transient boom")
+	require.Equal(t, int32(maxConcurrentCasUploads-1), canceledCount.Load())
+	cas.AssertExpectations(t)
+
+	cached, cachedErr, err := tcc.Get(ctx, rs)
+	require.EqualError(t, task_cfg_cache.ErrNoSuchEntry, err.Error())
+	require.Nil(t, cachedErr)
+	require.Nil(t, cached)
+}
+
+func TestGetOrCacheRepoState_CasUploadError_Permanent(t *testing.T) {
+	ctx, c, tcc, cas, rs, gb, cleanup := setup(t)
+	defer cleanup()
+
+	tasksCfg := makeTasksCfgWithCasSpecs(1)
+	gb.Add(ctx, "infra/bots/tasks.json", testutils.MarshalIndentJSON(t, tasksCfg))
+	rs.Revision = gb.CommitMsg(ctx, "permanent cas upload error")
+
+	cas.On("Upload", testutils.AnyContext, mock.AnythingOfType("string"), []string{"spec-00.txt"}, []string{rbe.ExcludeGitDir}).
+		Return("", errors.New("stat missing: no such file or directory")).Once()
+
+	_, err := c.GetOrCacheRepoState(ctx, rs)
+	require.Error(t, err)
+	require.True(t, IsCachedError(err))
+	require.ErrorContains(t, err, `uploading CAS spec "spec-00"`)
+	require.ErrorContains(t, err, "no such file or directory")
+	cas.AssertExpectations(t)
+
+	cached, cachedErr, err := tcc.Get(ctx, rs)
+	require.NoError(t, err)
+	require.Nil(t, cached)
+	require.ErrorContains(t, cachedErr, `uploading CAS spec "spec-00"`)
+}
+
+func TestUploadCasSpecs_NoPartialMutationOnError(t *testing.T) {
+	cas := &mocks.CAS{}
+	c := &CacherImpl{rbeCas: cas}
+	cfg := makeTasksCfgWithCasSpecs(2)
+
+	spec0Done := make(chan struct{})
+	cas.On("Upload", testutils.AnyContext, "/checkout", []string{"spec-00.txt"}, []string{rbe.ExcludeGitDir}).
+		Return(func(_ context.Context, _ string, _, _ []string) (string, error) {
+			close(spec0Done)
+			return "digest-0", nil
+		}).Once()
+	cas.On("Upload", testutils.AnyContext, "/checkout", []string{"spec-01.txt"}, []string{rbe.ExcludeGitDir}).
+		Return(func(_ context.Context, _ string, _, _ []string) (string, error) {
+			<-spec0Done
+			return "", errors.New("upload failed")
+		}).Once()
+
+	err := c.uploadCasSpecs(context.Background(), "/checkout", cfg)
+	require.ErrorContains(t, err, `uploading CAS spec "spec-01"`)
+	require.ErrorContains(t, err, "upload failed")
+	require.Empty(t, cfg.CasSpecs["spec-00"].Digest)
+	require.Empty(t, cfg.CasSpecs["spec-01"].Digest)
+	cas.AssertExpectations(t)
+}
+
+func TestUploadCasSpecs_CanceledContext(t *testing.T) {
+	cas := &mocks.CAS{}
+	c := &CacherImpl{rbeCas: cas}
+	cfg := makeTasksCfgWithCasSpecs(1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := c.uploadCasSpecs(ctx, "/checkout", cfg)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, `uploading CAS spec "spec-00"`)
+	require.Empty(t, cfg.CasSpecs["spec-00"].Digest)
+	cas.AssertExpectations(t)
 }

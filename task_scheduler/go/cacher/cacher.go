@@ -8,6 +8,7 @@ package cacher
 import (
 	"context"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,9 +22,14 @@ import (
 	"go.skia.org/infra/task_scheduler/go/syncer"
 	"go.skia.org/infra/task_scheduler/go/task_cfg_cache"
 	"go.skia.org/infra/task_scheduler/go/types"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
+	// maxConcurrentCasUploads bounds parallel RBE-CAS uploads for a single
+	// checkout to avoid spiking memory with too many simultaneous repo walks.
+	maxConcurrentCasUploads = 16
+
 	// casUploadsTimeout bounds the total time spent computing Merkle trees and
 	// uploading all unresolved CasSpecs for a single checkout, matching
 	// syncer's 15-minute sync timeout.
@@ -104,15 +110,8 @@ func (c *CacherImpl) GetOrCacheRepoState(ctx context.Context, rs types.RepoState
 			}
 			uploadCtx, cancel := context.WithTimeout(rbe.WithFileMetadataCache(ctx), casUploadsTimeout)
 			defer cancel()
-			for name, casSpec := range cfg.CasSpecs {
-				if casSpec.Digest == "" {
-					root := filepath.Join(co.Dir(), casSpec.Root)
-					digest, err := c.rbeCas.Upload(uploadCtx, root, casSpec.Paths, casSpec.Excludes)
-					if err != nil {
-						return skerr.Wrapf(err, "uploading CAS spec %q", name)
-					}
-					casSpec.Digest = digest
-				}
+			if err := c.uploadCasSpecs(uploadCtx, co.Dir(), cfg); err != nil {
+				return skerr.Wrap(err)
 			}
 			tasksCfg = cfg
 			return nil
@@ -137,6 +136,52 @@ func (c *CacherImpl) GetOrCacheRepoState(ctx context.Context, rs types.RepoState
 		return nil, &CachedError{err: skerr.Fmt("%s", cv.Err)}
 	}
 	return cv.Cfg, nil
+}
+
+// uploadCasSpecs uploads all CasSpecs referenced by cfg.Tasks that do not
+// already have a Digest, using bounded concurrency. Digests are assigned only
+// after all uploads succeed.
+func (c *CacherImpl) uploadCasSpecs(ctx context.Context, checkoutDir string, cfg *specs.TasksCfg) error {
+	referenced := make(map[string]struct{}, len(cfg.CasSpecs))
+	for _, task := range cfg.Tasks {
+		referenced[task.CasSpec] = struct{}{}
+	}
+	names := make([]string, 0, len(referenced))
+	for name := range referenced {
+		if cfg.CasSpecs[name].Digest == "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+
+	digests := make([]string, len(names))
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(maxConcurrentCasUploads)
+	for i, name := range names {
+		casSpec := cfg.CasSpecs[name]
+		root := filepath.Join(checkoutDir, casSpec.Root)
+		eg.Go(func() error {
+			if err := egCtx.Err(); err != nil {
+				return skerr.Wrapf(err, "uploading CAS spec %q", name)
+			}
+			digest, err := c.rbeCas.Upload(egCtx, root, casSpec.Paths, casSpec.Excludes)
+			if err != nil {
+				return skerr.Wrapf(err, "uploading CAS spec %q", name)
+			}
+			digests[i] = digest
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return skerr.Wrap(err)
+	}
+	for i, name := range names {
+		cfg.CasSpecs[name].Digest = digests[i]
+	}
+	return nil
 }
 
 // Assert that CacherImpl implements Cacher.
