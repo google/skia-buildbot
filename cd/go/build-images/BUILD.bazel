@@ -4,7 +4,7 @@ load("//bazel/go:go_test.bzl", "go_test")
 go_library(
     name = "build-images_lib",
     srcs = [
-        "build.go",
+        "build_bazel.go",
         "main.go",
         "update-refs.go",
     ],
@@ -42,7 +42,7 @@ go_binary(
 go_test(
     name = "build-images_test",
     srcs = [
-        "build_test.go",
+        "build_bazel_test.go",
         "main_test.go",
         "update-refs_test.go",
     ],

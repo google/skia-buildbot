@@ -38,7 +38,7 @@ func TestBuild_SingleTarget_OutputJSONFileCreated(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		extraArgs := []string{"--config=extra"}
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
 		assert.NoError(t, err)
 		if err != nil {
 			return err
@@ -92,7 +92,7 @@ func TestBuild_SingleTarget_InvalidTargetCausesFailure(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "This is an invalid target"
 		var extraArgs []string
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "Invalid target")
 
@@ -133,7 +133,7 @@ func TestBuild_SingleTarget_GitFetchErrorCausesFailure(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		var extraArgs []string
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "Host unreachable")
 
@@ -178,7 +178,7 @@ func TestBuild_SingleTarget_DockerErrorCausesFailure(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		var extraArgs []string
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "fail whale")
 
@@ -227,7 +227,7 @@ func TestBuild_SingleTarget_BazelErrorCausesFailure(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		var extraArgs []string
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "reflect thy")
 
@@ -270,7 +270,7 @@ func TestBuild_MultipleTarget_OutputJSONFileCreated(t *testing.T) {
 		const target1 = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		const target2 = "//prober:proberk_container:gcr.io/skia-public/proberk"
 		var extraArgs []string
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target1, target2}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target1, target2}, extraArgs, "")
 		assert.NoError(t, err)
 		if err != nil {
 			return err
@@ -332,7 +332,7 @@ func TestBuild_SingleTargetMultipleTimes_Deduplicated(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		var extraArgs []string
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target, target, target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target, target, target}, extraArgs, "")
 		assert.NoError(t, err)
 		if err != nil {
 			return err
@@ -401,7 +401,7 @@ func testBuildFreezeFile(t *testing.T, freezeFile string, onCheckout func(dir st
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, nil, freezeFile)
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, nil, freezeFile)
 		if expectErr {
 			require.Error(t, err)
 		} else {
@@ -481,7 +481,7 @@ func TestBuild_MultipleExtraArgs_PreservedInOrder(t *testing.T) {
 		const email = "louhi-service-account@example.com"
 		const target = "//skfe:skfe_container:gcr.io/skia-public/envoy_skia_org"
 		extraArgs := []string{"--config=one", "--config=two", "--verbose"}
-		err := build(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
+		err := buildBazel(ctx, gitCommit, gitRepo, workspace, username, email, []string{target}, extraArgs, "")
 		assert.NoError(t, err)
 		if err != nil {
 			return err

@@ -26,7 +26,7 @@ type containerToBuild struct {
 	imageURI    string
 }
 
-func build(ctx context.Context, commit, repo, workspace, username, email string, targets []string, extraArgs []string, freezeFile string) error {
+func buildBazel(ctx context.Context, commit, repo, workspace, username, email string, targets []string, extraArgs []string, freezeFile string) error {
 	ctx = td.StartStep(ctx, td.Props("Build Images"))
 	defer td.EndStep(ctx)
 
