@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,31 +114,25 @@ func setup(t *testing.T) (context.Context, *git_testutils.GitBuilder, *memory.In
 }
 
 func updateReposAndStartJobs(t *testing.T, ctx context.Context, jc *JobCreator) {
+	require.NoError(t, jc.repos.Update(ctx))
+	errCh := make(chan error, len(jc.repos))
 	var wg sync.WaitGroup
-	wg.Add(1)
-	err := jc.repos.UpdateWithCallback(ctx, func(repoUrl string, g *repograph.Graph) error {
+	for repoUrl := range jc.repos {
+		wg.Add(1)
 		jc.triggerRepoUpdate(repoUrl, func(err error) {
-			require.NoError(t, err)
+			errCh <- err
 			wg.Done()
 		})
-		return nil
-	})
-	require.NoError(t, err)
+	}
 	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
 }
 
 func mockLastCommit(t *testing.T, ctx context.Context, gb *git_testutils.GitBuilder, taskCfgCache *tcc_mocks.TaskCfgCache, cacher *cacher_mocks.Cacher) {
-	tasksCfg, err := specs.ReadTasksCfg(gb.Dir())
-	require.NoError(t, err)
-
-	hash, err := git.CheckoutDir(gb.Dir()).RevParse(ctx, "HEAD")
-	require.NoError(t, err)
-	rs := types.RepoState{
-		Repo:     gb.RepoUrl(),
-		Revision: hash,
-	}
-	taskCfgCache.On("Get", testutils.AnyContext, rs).Return(tasksCfg, nil, nil)
-	cacher.On("GetOrCacheRepoState", testutils.AnyContext, rs).Return(tasksCfg, nil, nil)
+	_, _ = mockLastCommitWithCounter(t, ctx, gb, taskCfgCache, cacher)
 }
 
 func makeFakeCommits(t *testing.T, ctx context.Context, gb *git_testutils.GitBuilder, taskCfgCache *tcc_mocks.TaskCfgCache, cacher *cacher_mocks.Cacher, numCommits int) {
@@ -223,6 +218,162 @@ func TestGatherNewJobs(t *testing.T) {
 	mockLastCommit(t, ctx, gb, tcc, cacher)
 	updateReposAndStartJobs(t, ctx, jc)
 	testGatherNewJobs(72)
+}
+
+func mockLastCommitWithCounter(t *testing.T, ctx context.Context, gb *git_testutils.GitBuilder, taskCfgCache *tcc_mocks.TaskCfgCache, cacher *cacher_mocks.Cacher) (types.RepoState, *atomic.Int32) {
+	tasksCfg, err := specs.ReadTasksCfg(gb.Dir())
+	require.NoError(t, err)
+
+	hash, err := git.CheckoutDir(gb.Dir()).RevParse(ctx, "HEAD")
+	require.NoError(t, err)
+	rs := types.RepoState{
+		Repo:     gb.RepoUrl(),
+		Revision: hash,
+	}
+	var calls atomic.Int32
+	taskCfgCache.On("Get", testutils.AnyContext, rs).Return(tasksCfg, nil, nil)
+	cacher.On("GetOrCacheRepoState", testutils.AnyContext, rs).Run(func(mock.Arguments) {
+		calls.Add(1)
+	}).Return(tasksCfg, nil)
+	return rs, &calls
+}
+
+func TestGatherNewJobs_NoPostCommitJobs(t *testing.T) {
+	ctx, gb, _, jc, _, _, cleanup := setup(t)
+	defer cleanup()
+
+	tcc := jc.taskCfgCache.(*tcc_mocks.TaskCfgCache)
+	cacher := jc.cacher.(*cacher_mocks.Cacher)
+
+	// Schedule initial commits c0 (2 jobs), c1 (3 jobs), and tracked c1b (3 jobs).
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "Tracked baseline commit (c1b)")
+	_, c1bCalls := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+	updateReposAndStartJobs(t, ctx, jc)
+	jobs, err := jc.jCache.InProgressJobs()
+	require.NoError(t, err)
+	require.Len(t, jobs, 8)
+
+	// Land c2 with post-commit jobs, followed immediately by c3 and c4 with
+	// only on-demand jobs, before gatherNewJobs runs.
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "Post-commit job commit (c2)")
+	rs2, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	cfg, err := specs.ReadTasksCfg(gb.Dir())
+	require.NoError(t, err)
+	for _, jobSpec := range cfg.Jobs {
+		jobSpec.Trigger = specs.TRIGGER_ON_DEMAND
+	}
+	cfgBytes, err := specs.EncodeTasksCfg(cfg)
+	require.NoError(t, err)
+	gb.Add(ctx, specs.TASKS_CFG_FILE, string(cfgBytes))
+	gb.CommitMsg(ctx, "Switch all jobs to on demand (c3)")
+	rs3, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "On-demand commit (c4)")
+	rs4, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	// gatherNewJobs must not stop at c4; it should cache c3 and schedule c2's
+	// 3 post-commit jobs.
+	updateReposAndStartJobs(t, ctx, jc)
+	jobs, err = jc.jCache.InProgressJobs()
+	require.NoError(t, err)
+	require.Len(t, jobs, 11)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rs4)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rs3)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rs2)
+
+	// Land two more on-demand-only commits (c5, c6). Both should be cached,
+	// and recursion should still stop at c2 (without revisiting c1b).
+	c1bCallsBefore := c1bCalls.Load()
+	require.Greater(t, c1bCallsBefore, int32(0))
+
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "On-demand commit (c5)")
+	rs5, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "On-demand commit (c6)")
+	rs6, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	updateReposAndStartJobs(t, ctx, jc)
+	jobs, err = jc.jCache.InProgressJobs()
+	require.NoError(t, err)
+	require.Len(t, jobs, 11)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rs6)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rs5)
+	require.Equal(t, c1bCallsBefore, c1bCalls.Load())
+}
+
+func TestGatherNewJobs_NonMainBranchMainOnlyJobs(t *testing.T) {
+	ctx, gb, _, jc, _, _, cleanup := setup(t)
+	defer cleanup()
+
+	tcc := jc.taskCfgCache.(*tcc_mocks.TaskCfgCache)
+	cacher := jc.cacher.(*cacher_mocks.Cacher)
+
+	// Land tracked m1 and m2 on main and schedule all post-commit jobs (5 + 6 = 11).
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "Tracked main commit (m1)")
+	_, m1Calls := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+	makeFakeCommits(t, ctx, gb, tcc, cacher, 1)
+	updateReposAndStartJobs(t, ctx, jc)
+	jobs, err := jc.jCache.InProgressJobs()
+	require.NoError(t, err)
+	require.Len(t, jobs, 11)
+
+	m1CallsBefore := m1Calls.Load()
+	require.Greater(t, m1CallsBefore, int32(0))
+
+	// Branch off main at m2 and land two burst commits whose jobs are all
+	// main/master-only before gatherNewJobs runs.
+	gb.CreateBranchTrackBranch(ctx, "otherBranch", git.MainBranch)
+	cfg, err := specs.ReadTasksCfg(gb.Dir())
+	require.NoError(t, err)
+	first := true
+	for _, jobSpec := range cfg.Jobs {
+		if first {
+			jobSpec.Trigger = specs.TRIGGER_MASTER_ONLY
+			first = false
+		} else {
+			jobSpec.Trigger = specs.TRIGGER_MAIN_ONLY
+		}
+	}
+	cfgBytes, err := specs.EncodeTasksCfg(cfg)
+	require.NoError(t, err)
+	gb.Add(ctx, specs.TASKS_CFG_FILE, string(cfgBytes))
+	gb.CommitMsg(ctx, "All main-only jobs (b1)")
+	rsB1, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	gb.AddGen(ctx, "fakefile.txt")
+	gb.CommitMsg(ctx, "All main-only jobs (b2)")
+	rsB2, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	// Both branch commits should be cached with no jobs scheduled, and
+	// recursion should stop at already-scheduled m2 without revisiting m1.
+	updateReposAndStartJobs(t, ctx, jc)
+	jobs, err = jc.jCache.InProgressJobs()
+	require.NoError(t, err)
+	require.Len(t, jobs, 11)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rsB2)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rsB1)
+	require.Equal(t, m1CallsBefore, m1Calls.Load())
+
+	// Switch back to main and verify the same TRIGGER_MASTER_ONLY /
+	// TRIGGER_MAIN_ONLY config does schedule all 3 jobs on main.
+	gb.CheckoutBranch(ctx, git.MainBranch)
+	gb.Add(ctx, specs.TASKS_CFG_FILE, string(cfgBytes))
+	gb.CommitMsg(ctx, "All main-only jobs on main (m3)")
+	rsM3, _ := mockLastCommitWithCounter(t, ctx, gb, tcc, cacher)
+
+	updateReposAndStartJobs(t, ctx, jc)
+	jobs, err = jc.jCache.InProgressJobs()
+	require.NoError(t, err)
+	require.Len(t, jobs, 14)
+	cacher.AssertCalled(t, "GetOrCacheRepoState", mock.Anything, rsM3)
+	require.Equal(t, m1CallsBefore, m1Calls.Load())
 }
 
 func TestPeriodicJobs(t *testing.T) {

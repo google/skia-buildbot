@@ -256,6 +256,7 @@ func (jc *JobCreator) gatherNewJobs(ctx context.Context, repoUrl string, repo *r
 			}
 			return skerr.Wrap(err)
 		}
+		hasPostCommitJobs := false
 		alreadyScheduledAllJobs := true
 		for name, spec := range cfg.Jobs {
 			shouldRun := false
@@ -281,6 +282,7 @@ func (jc *JobCreator) gatherNewJobs(ctx context.Context, repoUrl string, repo *r
 				}
 			}
 			if shouldRun {
+				hasPostCommitJobs = true
 				prevJobs, err := jc.jCache.GetJobsByRepoState(name, rs)
 				if err != nil {
 					return skerr.Wrap(err)
@@ -322,8 +324,12 @@ func (jc *JobCreator) gatherNewJobs(ctx context.Context, repoUrl string, repo *r
 		}
 		// If we'd already scheduled all of the jobs for this commit,
 		// stop recursing, under the assumption that we've already
-		// scheduled all of the jobs for the ones before it.
-		if alreadyScheduledAllJobs {
+		// scheduled all of the jobs for the ones before it. Only apply
+		// this when the commit actually has post-commit jobs; otherwise
+		// alreadyScheduledAllJobs is vacuously true and intermediate
+		// commits in a burst would be skipped without being cached or
+		// inspected.
+		if hasPostCommitJobs && alreadyScheduledAllJobs {
 			return repograph.ErrStopRecursing
 		}
 		if c.Hash == "50537e46e4f0999df0a4707b227000cfa8c800ff" {
