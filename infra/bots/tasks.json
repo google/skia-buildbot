@@ -44,7 +44,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
@@ -90,7 +90,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
@@ -136,7 +136,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
@@ -187,7 +187,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
@@ -270,7 +270,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
@@ -354,7 +354,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
@@ -440,7 +440,7 @@
         {
           "name": "skia/tools/command_wrapper/${platform}",
           "path": "task_drivers",
-          "version": "git_revision:4506277b2fc709ed886bdb27883f3a67a7cca85e"
+          "version": "git_revision:fee34accc40df36dfe6dcf3e75080a72a5d44737"
         }
       ],
       "command": [
