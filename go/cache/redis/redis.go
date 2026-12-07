@@ -83,10 +83,14 @@ func (r *redisCache) Add(key string) {
 	panic(errors.ErrUnsupported)
 }
 
-// Exists returns true  if the key is found in the cache.
+// Exists returns true if the key is found in the cache.
 func (r *redisCache) Exists(key string) bool {
-	err := r.redisClient.Exists(context.Background(), key).Err()
-	return err == nil
+	val, err := r.redisClient.Exists(context.Background(), key).Result()
+	if err != nil {
+		sklog.Warningf("redis EXISTS %q failed: %s", key, err)
+		return false
+	}
+	return val > 0
 }
 
 // SetValue sets the value for the key in the redis cache.

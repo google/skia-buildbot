@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "redis",
@@ -11,5 +12,15 @@ go_library(
         "@com_github_redis_go_redis_v9//:go-redis",
         "@com_google_cloud_go_redis//apiv1",
         "@com_google_cloud_go_redis//apiv1/redispb",
+    ],
+)
+
+go_test(
+    name = "redis_test",
+    srcs = ["redis_test.go"],
+    embed = [":redis"],
+    deps = [
+        "@com_github_redis_go_redis_v9//:go-redis",
+        "@com_github_stretchr_testify//require",
     ],
 )
