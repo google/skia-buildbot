@@ -49,6 +49,7 @@ go_test(
     ],
     embed = [":sqltracestore"],
     deps = [
+        "//go/cache/local",
         "//go/deepequal/assertdeep",
         "//go/now",
         "//go/paramtools",
@@ -62,6 +63,7 @@ go_test(
         "//perf/go/git/provider",
         "//perf/go/sql",
         "//perf/go/sql/sqltest",
+        "//perf/go/tracecache",
         "//perf/go/tracestore",
         "//perf/go/types",
         "@com_github_google_uuid//:uuid",

@@ -8,6 +8,7 @@ package sqltracestore
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.skia.org/infra/go/cache/local"
 	"go.skia.org/infra/go/now"
 	"go.skia.org/infra/go/paramtools"
 	"go.skia.org/infra/go/query"
@@ -27,6 +29,7 @@ import (
 	"go.skia.org/infra/perf/go/git/provider"
 	"go.skia.org/infra/perf/go/sql"
 	"go.skia.org/infra/perf/go/sql/sqltest"
+	"go.skia.org/infra/perf/go/tracecache"
 	"go.skia.org/infra/perf/go/tracestore"
 	"go.skia.org/infra/perf/go/types"
 )
@@ -1123,4 +1126,139 @@ func TestReadTracesForCommitRanges_Success(t *testing.T) {
 		",arch=x86,config=8888,": {1, 3},
 		",arch=x86,config=565,":  {3, 8},
 	}, commits)
+}
+
+func TestGetTraceIdChannelFromCache_ContextCancelClosesChannel(t *testing.T) {
+	c, err := local.New(10)
+	require.NoError(t, err)
+	tc := tracecache.New(c)
+
+	q, err := query.New(url.Values{"config": []string{"8888"}})
+	require.NoError(t, err)
+
+	// Populate more trace IDs than the channel buffer so sending blocks if unread.
+	traceIDs := make([]paramtools.Params, queryTracesIDOnlyByIndexChannelSize+10)
+	for i := range traceIDs {
+		traceIDs[i] = paramtools.Params{"config": "8888", "id": fmt.Sprintf("%d", i)}
+	}
+	require.NoError(t, tc.CacheTraceIds(context.Background(), 1, q, traceIDs))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &SQLTraceStore{}
+	ch, err := s.getTraceIdChannelFromCache(ctx, tc, 1, q)
+	require.NoError(t, err)
+
+	// Wait until the channel buffer is full so the producer is blocked on send.
+	require.Eventually(t, func() bool {
+		return len(ch) == cap(ch)
+	}, 2*time.Second, time.Millisecond)
+
+	// Cancel before draining; the producer must exit early and close ch.
+	cancel()
+	received := 0
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				require.Equal(t, cap(ch), received)
+				require.Less(t, received, len(traceIDs))
+				return
+			}
+			received++
+		case <-deadline:
+			t.Fatal("timed out waiting for traceIdsChannel to close after context cancellation")
+		}
+	}
+}
+
+func TestBridgeTraceIDsToNames_DrainsAndSkipsCacheOnCancel(t *testing.T) {
+	c, err := local.New(10)
+	require.NoError(t, err)
+	tc := tracecache.New(c)
+
+	q, err := query.New(url.Values{"config": []string{"8888"}})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pChan := make(chan paramtools.Params)
+	traceNames := make(chan string) // unbuffered so send blocks until canceled
+	producerDone := make(chan struct{})
+	go func() {
+		defer close(producerDone)
+		defer close(pChan)
+		for i := 0; i < 5; i++ {
+			pChan <- paramtools.Params{"config": "8888", "id": fmt.Sprintf("%d", i)}
+		}
+	}()
+
+	bridgeDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		bridgeTraceIDsToNames(ctx, pChan, traceNames, tc, 1, q, true)
+	}()
+
+	// Cancel without reading traceNames; bridge must close traceNames, drain pChan, and skip caching.
+	cancel()
+	select {
+	case <-bridgeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for bridgeTraceIDsToNames to exit")
+	}
+	select {
+	case <-producerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pChan producer to drain")
+	}
+	_, ok := <-traceNames
+	require.False(t, ok)
+
+	cached, err := tc.GetTraceIds(context.Background(), 1, q)
+	require.NoError(t, err)
+	require.Nil(t, cached)
+}
+
+func TestBridgeTraceIDsToNames_CachesAfterDrainEvenIfCanceledAfterClose(t *testing.T) {
+	c, err := local.New(10)
+	require.NoError(t, err)
+	tc := tracecache.New(c)
+
+	q, err := query.New(url.Values{"config": []string{"8888"}})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pChan := make(chan paramtools.Params, 2)
+	want := []paramtools.Params{
+		{"config": "8888", "id": "0"},
+		{"config": "8888", "id": "1"},
+	}
+	for _, p := range want {
+		pChan <- p
+	}
+	close(pChan)
+
+	traceNames := make(chan string, 2)
+	bridgeDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		bridgeTraceIDsToNames(ctx, pChan, traceNames, tc, 1, q, true)
+	}()
+
+	var got []string
+	for name := range traceNames {
+		got = append(got, name)
+	}
+	// Simulate QueryTraces returning and running defer cancel() as soon as traceNames closes.
+	cancel()
+	require.Len(t, got, 2)
+
+	select {
+	case <-bridgeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for bridgeTraceIDsToNames to exit")
+	}
+
+	cached, err := tc.GetTraceIds(context.Background(), 1, q)
+	require.NoError(t, err)
+	require.Equal(t, want, cached)
 }

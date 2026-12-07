@@ -163,6 +163,9 @@ const (
 
 	// Max no of traceIds to store in a single cache entry.
 	maxTraceIdsInCache = 200
+
+	// Timeout for writing trace IDs to the cache after reading completes.
+	cacheTraceIdsTimeout = 5 * time.Second
 )
 
 type orderedParamSetCacheEntry struct {
@@ -822,6 +825,9 @@ func (s *SQLTraceStore) QueryTraces(ctx context.Context, tileNumber types.TileNu
 	ctx, span := trace.StartSpan(ctx, "sqltracestore.QueryTraces")
 	defer span.End()
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	traceNames := make(chan string, queryTracesIDOnlyByIndexChannelSize)
 
 	var pChan <-chan paramtools.Params
@@ -846,33 +852,56 @@ func (s *SQLTraceStore) QueryTraces(ctx context.Context, tileNumber types.TileNu
 
 	// Start a Go routine that converts Params into a trace name and then feeds
 	// those trace names into the traceNames channel.
-	go func() {
-		defer timer.New("QueryTracesIDOnly - Complete").Stop()
-		traceIdsToCache := []paramtools.Params{}
-		for p := range pChan {
-			if cacheTraceIds {
-				traceIdsToCache = append(traceIdsToCache, p)
-			}
-			traceName, err := query.MakeKey(p)
-			if err != nil {
-				sklog.Warningf("Invalid trace name found in query response: %s", err)
-				continue
-			}
-			traceNames <- traceName
-		}
-		close(traceNames)
-		if cacheTraceIds && len(traceIdsToCache) > 0 && len(traceIdsToCache) <= maxTraceIdsInCache {
-			sklog.Infof("Adding %d traceIds to the cache for query %v", len(traceIdsToCache), q)
-			err := traceCache.CacheTraceIds(ctx, tileNumber, q, traceIdsToCache)
-			if err != nil {
-				// Log the error and continue.
-				sklog.Errorf("Error adding traceIds to the cache for query %v: %v", q, err)
-			}
-		}
-	}()
+	go bridgeTraceIDsToNames(ctx, pChan, traceNames, traceCache, tileNumber, q, cacheTraceIds)
 
 	beginCommit, endCommit := types.TileCommitRangeForTileNumber(tileNumber, s.tileSize)
 	return s.readTracesByChannelForCommitRange(ctx, traceNames, beginCommit, endCommit)
+}
+
+func bridgeTraceIDsToNames(ctx context.Context, pChan <-chan paramtools.Params, traceNames chan<- string, traceCache *tracecache.TraceCache, tileNumber types.TileNumber, q *query.Query, cacheTraceIds bool) {
+	defer timer.New("QueryTracesIDOnly - Complete").Stop()
+	traceIdsToCache := []paramtools.Params{}
+	canceled := false
+	for p := range pChan {
+		if cacheTraceIds {
+			traceIdsToCache = append(traceIdsToCache, p)
+		}
+		traceName, err := query.MakeKey(p)
+		if err != nil {
+			sklog.Warningf("Invalid trace name found in query response: %s", err)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			canceled = true
+		case traceNames <- traceName:
+		}
+		if canceled {
+			break
+		}
+	}
+	// Snapshot ctx.Err() before closing traceNames: closing traceNames lets
+	// QueryTraces return and trigger its deferred cancel(), which must not
+	// suppress caching a complete DB scan.
+	ctxErr := ctx.Err()
+	close(traceNames)
+	if canceled {
+		// Drain pChan so upstream QueryTracesIDOnly / InMemoryTraceParams producers
+		// can finish and release any read locks.
+		for range pChan {
+		}
+		return
+	}
+	if ctxErr == nil && cacheTraceIds && len(traceIdsToCache) > 0 && len(traceIdsToCache) <= maxTraceIdsInCache {
+		sklog.Infof("Adding %d traceIds to the cache for query %v", len(traceIdsToCache), q)
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheTraceIdsTimeout)
+		defer cancel()
+		err := traceCache.CacheTraceIds(cacheCtx, tileNumber, q, traceIdsToCache)
+		if err != nil {
+			// Log the error and continue.
+			sklog.Errorf("Error adding traceIds to the cache for query %v: %v", q, err)
+		}
+	}
 }
 
 // QueryTracesIDOnly implements the tracestore.TraceStore interface.
@@ -1501,10 +1530,14 @@ func (s *SQLTraceStore) getTraceIdChannelFromCache(ctx context.Context, traceCac
 	if traceIdsFromCache != nil {
 		sklog.Infof("Retrieved %d trace ids from cache for tile %d and query %v", len(traceIdsFromCache), tileNumber, query)
 		go func() {
+			defer close(traceIdsChannel)
 			for _, traceId := range traceIdsFromCache {
-				traceIdsChannel <- traceId
+				select {
+				case <-ctx.Done():
+					return
+				case traceIdsChannel <- traceId:
+				}
 			}
-			close(traceIdsChannel)
 		}()
 		return traceIdsChannel, nil
 	} else {
