@@ -7,6 +7,7 @@ package psrefresh
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strconv"
 	"testing"
@@ -246,6 +247,136 @@ func TestGetParamSetKey_Success_OnMoreThanTwoKeys(t *testing.T) {
 	key, err := refresher.getParamSetKey(q)
 	assert.Nil(t, err)
 	assert.Equal(t, "", key)
+}
+
+func TestGetParamSetKey_NonDefaultOrMissingDefaultParam_DoesNotCollide(t *testing.T) {
+	pf := getPsRefresher(nil, nil, nil)
+	cache := mockCache.NewCache(t)
+	refresher := NewCachedParamSetRefresher(pf, cache)
+	refresher.psRefresher.experiments = config.Experiments{}
+	refresher.psRefresher.qConfig.DefaultParamSelections = map[string][]string{"stat": {"value"}}
+	refresher.psRefresher.qConfig.CacheConfig.Level1Key = "benchmark"
+	refresher.psRefresher.qConfig.CacheConfig.Level2Key = "bot"
+
+	// Queries missing default "stat=value" or using a non-default "stat" must fall back to DB ("", nil).
+	cases := []url.Values{
+		{"benchmark": {"abc"}},
+		{"benchmark": {"abc"}, "bot": {"def"}},
+		{"benchmark": {"abc"}, "test": {"bar"}},
+		{"benchmark": {"abc"}, "stat": {"avg"}},
+		{"benchmark": {"abc"}, "bot": {"def"}, "test": {"bar"}},
+		{"benchmark": {"abc"}, "bot": {"def"}, "stat": {"avg"}},
+	}
+	for _, tc := range cases {
+		key, err := refresher.getParamSetKey(tc)
+		assert.NoError(t, err)
+		assert.Empty(t, key)
+	}
+}
+
+func TestPopulateCache_ContinuesOnSingleError(t *testing.T) {
+	ps := &paramtools.ReadOnlyParamSet{
+		"config": []string{"8888", "565"},
+	}
+	qFail, err := query.New(url.Values{"config": []string{"8888"}})
+	require.NoError(t, err)
+	qSuccess, err := query.New(url.Values{"config": []string{"565"}})
+	require.NoError(t, err)
+
+	dfbMock := &dfb.DataFrameBuilder{}
+	dfbMock.On("PreflightQuery", mock.Anything, qFail, mock.Anything).Return(
+		int64(0), paramtools.ParamSet{}, errors.New("db error"))
+	dfbMock.On("PreflightQuery", mock.Anything, qSuccess, mock.Anything).Return(
+		int64(5), paramtools.ParamSet{"config": []string{"565"}}, nil)
+
+	cacheConfig := &config.QueryCacheConfig{
+		Type:         config.LocalCache,
+		Level1Key:    "config",
+		Level1Values: []string{"8888", "565"},
+		Enabled:      true,
+	}
+	pf := getPsRefresher(ps, cacheConfig, dfbMock)
+	c, err := local.New(10)
+	require.NoError(t, err)
+	refresher := NewCachedParamSetRefresher(pf, c)
+	refresher.PopulateCache()
+
+	ctx := context.Background()
+	failKey, _ := paramSetKey(url.Values{"config": []string{"8888"}}, []string{"config"})
+	assertCacheMiss(t, ctx, c, failKey)
+
+	successKey, _ := paramSetKey(url.Values{"config": []string{"565"}}, []string{"config"})
+	assertCacheHit(t, ctx, c, successKey, 5)
+}
+
+func TestPopulateCache_ContinuesOnChildLevelError(t *testing.T) {
+	ps := &paramtools.ReadOnlyParamSet{
+		"config": []string{"8888"},
+		"test":   []string{"t1", "t2"},
+	}
+	l1Query, err := query.New(url.Values{"config": []string{"8888"}})
+	require.NoError(t, err)
+	l2FailQuery, err := query.New(url.Values{"config": []string{"8888"}, "test": []string{"t1"}})
+	require.NoError(t, err)
+	l2SuccessQuery, err := query.New(url.Values{"config": []string{"8888"}, "test": []string{"t2"}})
+	require.NoError(t, err)
+
+	dfbMock := &dfb.DataFrameBuilder{}
+	dfbMock.On("PreflightQuery", mock.Anything, l1Query, mock.Anything).Return(
+		int64(2), paramtools.ParamSet{"test": []string{"t1", "t2"}}, nil)
+	dfbMock.On("PreflightQuery", mock.Anything, l2FailQuery, mock.Anything).Return(
+		int64(0), paramtools.ParamSet{}, errors.New("db error"))
+	dfbMock.On("PreflightQuery", mock.Anything, l2SuccessQuery, mock.Anything).Return(
+		int64(3), paramtools.ParamSet{"test": []string{"t2"}}, nil)
+
+	cacheConfig := &config.QueryCacheConfig{
+		Type:      config.LocalCache,
+		Level1Key: "config",
+		Level2Key: "test",
+		Enabled:   true,
+	}
+	pf := getPsRefresher(ps, cacheConfig, dfbMock)
+	c, err := local.New(10)
+	require.NoError(t, err)
+	refresher := NewCachedParamSetRefresher(pf, c)
+	refresher.PopulateCache()
+
+	ctx := context.Background()
+	failKey, _ := paramSetKey(url.Values{"config": []string{"8888"}, "test": []string{"t1"}}, []string{"config", "test"})
+	assertCacheMiss(t, ctx, c, failKey)
+
+	successKey, _ := paramSetKey(url.Values{"config": []string{"8888"}, "test": []string{"t2"}}, []string{"config", "test"})
+	assertCacheHit(t, ctx, c, successKey, 3)
+}
+
+func TestPopulateLevels_StopsOnCanceledContext(t *testing.T) {
+	ps := paramtools.ReadOnlyParamSet{
+		"config": []string{"8888", "565"},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	qFirst, err := query.New(url.Values{"config": []string{"8888"}})
+	require.NoError(t, err)
+
+	dfbMock := &dfb.DataFrameBuilder{}
+	dfbMock.On("PreflightQuery", mock.Anything, qFirst, mock.Anything).Run(func(args mock.Arguments) {
+		cancel()
+	}).Return(int64(0), paramtools.ParamSet{}, context.Canceled).Once()
+
+	cacheConfig := &config.QueryCacheConfig{
+		Type:         config.LocalCache,
+		Level1Key:    "config",
+		Level1Values: []string{"8888", "565"},
+		Enabled:      true,
+	}
+	pf := getPsRefresher(&ps, cacheConfig, dfbMock)
+	c, err := local.New(10)
+	require.NoError(t, err)
+	refresher := NewCachedParamSetRefresher(pf, c)
+	refresher.populateLevels(ctx, "config", []string{"8888", "565"}, ps)
+
+	// "565" must not be queried after ctx is canceled.
+	dfbMock.AssertExpectations(t)
 }
 
 func TestGetParamSetForQuery_MissingCountTriggersFallback(t *testing.T) {

@@ -77,26 +77,29 @@ func (c *CachedParamSetRefresher) populateChildLevel(ctx context.Context, parent
 			}
 			lv2Query, err := query.New(qValues)
 			if err != nil {
-				sklog.Errorf("Can not parse child query values")
-				return err
+				sklog.Errorf("Can not parse child query values: %v", err)
+				continue
 			}
 
 			count, filteredPS, err := c.psRefresher.dfBuilder.PreflightQuery(ctx, lv2Query, paramSet)
 			if err != nil {
-				sklog.Errorf("Error on preflight query on level 2 key: %s", err.Error())
-				return err
+				sklog.Errorf("Error on preflight query on level 2 key (%s=%s): %s", childLevelKey, value, err.Error())
+				if ctx.Err() != nil {
+					return skerr.Wrap(ctx.Err())
+				}
+				continue
 			}
 			sklog.Infof("Child level Preflightquery returns count: %d", count)
 			childParamset := paramtools.ReadOnlyParamSet(filteredPS)
 			cacheValue, err := childParamset.ToString()
 			if err != nil {
 				sklog.Errorf("Error converting paramset to json: %v", err)
-				return err
+				continue
 			}
 			psCacheKey, err := paramSetKey(qValues, []string{parentKey, childLevelKey})
 			if err != nil {
 				sklog.Errorf("Error creating child psCacheKey for %s, %s for values %v: %v", parentKey, childLevelKey, qValues, err)
-				return skerr.Fmt("Error creating psCacheKey for %s, %s for values %v: %v", parentKey, childLevelKey, qValues, err)
+				continue
 			}
 
 			sklog.Infof("Adding %s: %s to child cache", psCacheKey, cacheValue)
@@ -131,25 +134,28 @@ func (c *CachedParamSetRefresher) populateLevels(ctx context.Context, levelKey s
 			query, err := query.New(qValues)
 			if err != nil {
 				sklog.Errorf("Can not parse query values: %v", err)
-				return
+				continue
 			}
 			count, filteredPS, err := c.psRefresher.dfBuilder.PreflightQuery(ctx, query, fullPS)
 			if err != nil {
-				sklog.Error("Error on preflight query on level 1 (%s=%s): %v", levelKey, value, err)
-				return
+				sklog.Errorf("Error on preflight query on level 1 (%s=%s): %v", levelKey, value, err)
+				if ctx.Err() != nil {
+					return
+				}
+				continue
 			}
 			sklog.Debugf("Preflightquery returns count: %d", count)
 			paramSet := paramtools.ReadOnlyParamSet(filteredPS)
 			cacheValue, err := paramSet.ToString()
 			if err != nil {
 				sklog.Errorf("Error converting paramset to json: %v", err)
-				return
+				continue
 			}
 
 			psCacheKey, err := paramSetKey(qValues, []string{levelKey})
 			if err != nil {
 				sklog.Errorf("Error creating psCacheKey for %s for values %v: %v", levelKey, qValues, err)
-				return
+				continue
 			}
 			c.addToCache(ctx, psCacheKey, cacheValue, count)
 
@@ -157,7 +163,10 @@ func (c *CachedParamSetRefresher) populateLevels(ctx context.Context, levelKey s
 			if c.psRefresher.qConfig.CacheConfig.Level2Key != "" {
 				err := c.populateChildLevel(ctx, levelKey, value, paramSet, c.psRefresher.qConfig.CacheConfig.Level2Key, c.psRefresher.qConfig.CacheConfig.Level2Values)
 				if err != nil {
-					sklog.Errorf("Error while populating child level for parent %s", levelKey)
+					sklog.Errorf("Error while populating child level for %s=%s: %v", levelKey, value, err)
+					if ctx.Err() != nil {
+						return
+					}
 				}
 			}
 		}
@@ -197,14 +206,29 @@ func (c *CachedParamSetRefresher) GetParamSetForQuery(ctx context.Context, query
 	return count, filteredPS, err
 }
 
+func equalStringSlicesIgnoreOrder(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	aCopy := slices.Clone(a)
+	bCopy := slices.Clone(b)
+	slices.Sort(aCopy)
+	slices.Sort(bCopy)
+	return slices.Equal(aCopy, bCopy)
+}
+
 func (c *CachedParamSetRefresher) getParamSetKey(q url.Values) (string, error) {
 	sklog.Debugf("GetParamSetForQuery on values: %s", q)
 	qlen := len(q)
 	if c.psRefresher.experiments == (config.Experiments{}) || !c.psRefresher.experiments.RemoveDefaultStatValue {
-		if len(c.psRefresher.qConfig.DefaultParamSelections) > 0 {
-			sklog.Debugf("Found default params: %s: ", c.psRefresher.qConfig.DefaultParamSelections)
-			qlen -= len(c.psRefresher.qConfig.DefaultParamSelections)
+		for defaultKey, defaultVals := range c.psRefresher.qConfig.DefaultParamSelections {
+			if qVals, ok := q[defaultKey]; !ok || !equalStringSlicesIgnoreOrder(qVals, defaultVals) {
+				// Cache entries are populated with all DefaultParamSelections applied,
+				// so queries missing a default or using a non-default value must hit the DB.
+				return "", nil
+			}
 		}
+		qlen -= len(c.psRefresher.qConfig.DefaultParamSelections)
 	}
 	key := ""
 	var err error
