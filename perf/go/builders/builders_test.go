@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.skia.org/infra/go/cache/local"
 	"go.skia.org/infra/go/paramtools"
 	"go.skia.org/infra/go/query"
 	"go.skia.org/infra/perf/go/config"
@@ -201,4 +202,82 @@ func TestNewTraceStoreFromConfig_ShowOnlyPublicTraces_Success(t *testing.T) {
 	}
 	assert.Equal(t, 1, len(results))
 	assert.Equal(t, "8888", results[0]["config"])
+}
+
+func TestNamespacedCache_IsolatesInstances(t *testing.T) {
+	ctx := context.Background()
+	shared, err := local.New(10)
+	require.NoError(t, err)
+
+	c1 := newNamespacedCache("chrome-internal", shared)
+	c2 := newNamespacedCache("chrome-internal-autopush", shared)
+
+	require.NoError(t, c1.SetValue(ctx, "k", "v1"))
+	require.NoError(t, c2.SetValue(ctx, "k", "v2"))
+
+	v1, err := c1.GetValue(ctx, "k")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", v1)
+
+	v2, err := c2.GetValue(ctx, "k")
+	require.NoError(t, err)
+	assert.Equal(t, "v2", v2)
+
+	// Verify the underlying cache received prefixed keys.
+	raw, err := shared.GetValue(ctx, "chrome-internal:k")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", raw)
+
+	// Exercise Add, Exists, and SetValueWithExpiry isolation.
+	c1.Add("seen")
+	assert.True(t, c1.Exists("seen"))
+	assert.False(t, c2.Exists("seen"))
+
+	require.NoError(t, c1.SetValueWithExpiry(ctx, "exp", "v-exp", time.Minute))
+	expVal, err := c1.GetValue(ctx, "exp")
+	require.NoError(t, err)
+	assert.Equal(t, "v-exp", expVal)
+
+	otherExpVal, err := c2.GetValue(ctx, "exp")
+	require.NoError(t, err)
+	assert.Empty(t, otherExpVal)
+
+	rawExp, err := shared.GetValue(ctx, "chrome-internal:exp")
+	require.NoError(t, err)
+	assert.Equal(t, "v-exp", rawExp)
+
+	// Empty namespace and nil inner passthrough.
+	assert.Same(t, shared, newNamespacedCache("", shared))
+	assert.Nil(t, newNamespacedCache("ns", nil))
+}
+
+func TestGetCacheFromConfig_LocalWithNamespace(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.InstanceConfig{
+		InstanceName: "chrome-public-exp",
+		QueryConfig: config.QueryConfig{
+			CacheConfig: config.QueryCacheConfig{
+				Type: config.LocalCache,
+			},
+		},
+	}
+	c, err := GetCacheFromConfig(ctx, cfg)
+	require.NoError(t, err)
+	_, ok := c.(*namespacedCache)
+	assert.True(t, ok)
+
+	cfg.InstanceName = ""
+	unwrapped, err := GetCacheFromConfig(ctx, cfg)
+	require.NoError(t, err)
+	_, ok = unwrapped.(*namespacedCache)
+	assert.False(t, ok)
+
+	// Explicit CacheConfig.Namespace overrides InstanceName.
+	cfg.InstanceName = "display-name"
+	cfg.QueryConfig.CacheConfig.Namespace = "explicit-ns"
+	explicit, err := GetCacheFromConfig(ctx, cfg)
+	require.NoError(t, err)
+	nsExplicit, ok := explicit.(*namespacedCache)
+	require.True(t, ok)
+	assert.Equal(t, "explicit-ns:", nsExplicit.prefix)
 }

@@ -656,6 +656,9 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "namespace": {
+          "type": "string"
         }
       },
       "additionalProperties": false,

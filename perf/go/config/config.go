@@ -1073,6 +1073,10 @@ type QueryCacheConfig struct {
 
 	// The switch to turn cache on and off
 	Enabled bool `json:"enabled,omitempty"`
+
+	// Optional namespace prefix for cache keys to isolate multiple Perf instances
+	// sharing a Redis instance. Falls back to InstanceName if unset.
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // InstanceConfig contains all the info needed by a Perf instance.
@@ -1080,7 +1084,9 @@ type InstanceConfig struct {
 	// URL is the root URL at which this instance is available, for example: "https://example.com".
 	URL string `json:"URL"`
 
-	// Name this instance calls itself (eg. in tracing)
+	// Name this instance calls itself (eg. in tracing). Also used as the fallback
+	// query cache key namespace when QueryConfig.CacheConfig.Namespace is unset;
+	// changing it invalidates existing query cache entries.
 	InstanceName string `json:"instance_name,omitempty"`
 
 	// HeaderImageURL is the URL of the image to display in the header.

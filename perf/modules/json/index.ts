@@ -144,6 +144,7 @@ export interface QueryCacheConfig {
 	level2_cache_key?: string;
 	level2_cache_values?: string[] | null;
 	enabled?: boolean;
+	namespace?: string;
 }
 
 export interface RedisConfig {

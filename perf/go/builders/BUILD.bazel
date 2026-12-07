@@ -65,6 +65,7 @@ go_test(
     ],
     embed = [":builders"],
     deps = [
+        "//go/cache/local",
         "//go/paramtools",
         "//go/query",
         "//perf/go/config",

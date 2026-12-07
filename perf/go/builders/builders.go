@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v4"
 	"github.com/jackc/pgx/v4/pgxpool"
@@ -389,9 +390,46 @@ func NewUserIssueStoreFromConfig(ctx context.Context, instanceConfig *config.Ins
 	return userissue_store.New(db), nil
 }
 
+// namespacedCache prefixes all cache keys with an instance namespace so
+// multiple Perf instances sharing a Redis cluster do not collide.
+type namespacedCache struct {
+	prefix string
+	inner  cache.Cache
+}
+
+func newNamespacedCache(namespace string, inner cache.Cache) cache.Cache {
+	if inner == nil || namespace == "" {
+		return inner
+	}
+	return &namespacedCache{
+		prefix: namespace + ":",
+		inner:  inner,
+	}
+}
+
+func (n *namespacedCache) key(k string) string { return n.prefix + k }
+
+func (n *namespacedCache) Add(key string) { n.inner.Add(n.key(key)) }
+
+func (n *namespacedCache) Exists(key string) bool { return n.inner.Exists(n.key(key)) }
+
+func (n *namespacedCache) SetValue(ctx context.Context, key string, value string) error {
+	return n.inner.SetValue(ctx, n.key(key), value)
+}
+
+func (n *namespacedCache) SetValueWithExpiry(ctx context.Context, key string, value string, expiry time.Duration) error {
+	return n.inner.SetValueWithExpiry(ctx, n.key(key), value, expiry)
+}
+
+func (n *namespacedCache) GetValue(ctx context.Context, key string) (string, error) {
+	return n.inner.GetValue(ctx, n.key(key))
+}
+
+var _ cache.Cache = (*namespacedCache)(nil)
+
 // GetCacheFromConfig returns a cache.Cache instance based on the given configuration.
 func GetCacheFromConfig(ctx context.Context, instanceConfig config.InstanceConfig) (cache.Cache, error) {
-	var cache cache.Cache
+	var cacheClient cache.Cache
 	var err error
 	switch instanceConfig.QueryConfig.CacheConfig.Type {
 	case config.RedisCache:
@@ -400,12 +438,12 @@ func GetCacheFromConfig(ctx context.Context, instanceConfig config.InstanceConfi
 		if err != nil {
 			sklog.Fatalf("Cannot create Redis client for Google Cloud: %v", err)
 		}
-		cache, err = redisCache.NewRedisCache(ctx, gcpClient, &redisConfig)
+		cacheClient, err = redisCache.NewRedisCache(ctx, gcpClient, &redisConfig)
 		if err != nil {
 			sklog.Fatalf("Error creating new redis cache: %v", err)
 		}
 	case config.LocalCache:
-		cache, err = localCache.New(100)
+		cacheClient, err = localCache.New(100)
 		if err != nil {
 			sklog.Fatalf("Error creating new local cache: %v", err)
 		}
@@ -413,7 +451,15 @@ func GetCacheFromConfig(ctx context.Context, instanceConfig config.InstanceConfi
 		sklog.Fatalf("Invalid cache type %s specified in config", instanceConfig.QueryConfig.CacheConfig.Type)
 	}
 
-	return cache, err
+	namespace := instanceConfig.QueryConfig.CacheConfig.Namespace
+	if namespace == "" {
+		namespace = instanceConfig.InstanceName
+	}
+	if instanceConfig.QueryConfig.CacheConfig.Type == config.RedisCache && namespace == "" {
+		sklog.Warning("Redis query cache has empty namespace and instance_name; keys will not be isolated across instances")
+	}
+
+	return newNamespacedCache(namespace, cacheClient), err
 }
 
 func getDBPool(ctx context.Context, instanceConfig *config.InstanceConfig) (pool.Pool, error) {
