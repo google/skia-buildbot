@@ -61,7 +61,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/luci/vpython3/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/luci/vpython3/${platform}",
-		Version: "git_revision:89f3e10981423f454b91f8b548712489e089827d",
+		Version: "git_revision:c43a96b8aec508b4e026cf2eaa1065ff6a08d3f9",
 	},
 	"skia/bots/bazel": {
 		Path:    "bazel",
