@@ -1,0 +1,13 @@
+Backport of the upstream fix (rules_distroless v0.8.0) for the swapped
+arguments in _is_satisfied_by. Without it, a dependency such as
+"libavcodec61 (>= 7:7.1.6)" is considered satisfied by a package that
+Provides "libavcodec61 (= 7:7.1.5-0+deb13u1)", i.e. a provider whose
+version is *lower* than required.
+
+Zero-context hunk so that the patch has no whitespace-only lines.
+
+--- a/apt/private/version_constraint.bzl
++++ b/apt/private/version_constraint.bzl
+@@ -77 +77 @@
+-    return _version_relop(va[1], vb[1], va[0])
++    return _version_relop(vb[1], va[1], va[0])

@@ -28,6 +28,17 @@ bazel_dep(name = "protobuf", version = "33.0", repo_name = "com_google_protobuf"
 bazel_dep(name = "rules_browsers", version = "0.2.0")
 bazel_dep(name = "rules_apko", version = "1.4.0")
 bazel_dep(name = "rules_distroless", version = "0.6.1")
+
+# Backports the rules_distroless v0.8.0 fix for version-constrained
+# dependencies satisfied via Provides (otherwise e.g. ffmpeg pulls in stale
+# libav*-extra packages from trixie main instead of trixie-security).
+# Remove when upgrading rules_distroless to >= 0.8.0.
+single_version_override(
+    module_name = "rules_distroless",
+    patch_strip = 1,
+    patches = ["//bazel/external/rules_distroless:fix_provides_version_constraint.patch"],
+)
+
 bazel_dep(name = "rules_nodejs", version = "6.5.0")
 bazel_dep(name = "rules_pkg", version = "1.1.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
