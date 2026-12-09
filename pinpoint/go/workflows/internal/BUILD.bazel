@@ -90,6 +90,7 @@ go_test(
         "bug_update_test.go",
         "build_workflow_test.go",
         "cbb_new_release_detector_test.go",
+        "chrome_releases_info_test.go",
         "commits_runner_test.go",
         "compare_test.go",
         "midpoint_test.go",
@@ -107,6 +108,7 @@ go_test(
         "testdata/NMinusOneV8DEPS",
     ],
     deps = [
+        "//go/gitiles",
         "//go/gitiles/mocks",
         "//go/mockhttpclient",
         "//go/skerr",

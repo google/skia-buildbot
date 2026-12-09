@@ -36,9 +36,9 @@ type gitClient struct {
 	// TODO(b/515025206): Consider removing the context from this structure.
 	// Instead, pass the context as the first parameter to the structure methods.
 	ctx          context.Context
-	repo         *gitiles.Repo
+	repo         gitiles.GitilesRepo
 	repoUrl      string
-	gerritClient *gerrit.Gerrit
+	gerritClient gerrit.GerritInterface
 	gitExec      string
 	repoDir      string
 }

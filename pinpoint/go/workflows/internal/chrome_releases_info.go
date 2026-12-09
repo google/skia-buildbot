@@ -10,13 +10,16 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.skia.org/infra/go/gerrit"
+	"go.skia.org/infra/go/gitiles"
 	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
@@ -44,12 +47,6 @@ type BuildInfo struct {
 const (
 	// chromiumDashUrl response contains the latest Chrome build versions.
 	chromiumDashUrl = "https://chromiumdash.appspot.com/fetch_releases"
-	// chromeInternalBucket is the bucket to save the build info JSON files.
-	chromeInternalBucket = "chrome-perf-non-public"
-	// chromeExperimentBucket is the experimental bucket to save the build info JSON files.
-	chromeExperimentBucket = "chrome-perf-experiment-non-public"
-	// cbbRefInfoPath is the root of the build info files in the bucket.
-	cbbRefInfoPath = "cbb_ref_info/%s/%s/%s.json"
 	// cbbRefInfoRepo is the root of the build info files in the chromium/src.
 	cbbRefInfoRepo = "testing/perf/cbb_ref_info/%s/%s/%s.json"
 	// cbbCommitMessage provides a default commit message.
@@ -61,7 +58,7 @@ const (
 )
 
 var (
-	// Keys match the ChromiumDash and Values match the subfolders in the GCS.
+	// Keys match ChromiumDash and values match the cbb_ref_info subdirectories in chromium/src.
 	cbbChannels = map[string]string{
 		"Dev":    "dev",
 		"Stable": "stable",
@@ -73,10 +70,10 @@ var (
 	}
 )
 
-// getChromiumDashInfo detects new Chrome releases, submits their info to the
-// main branch, and returns a commit position.
+// GetChromeReleasesInfoActivity detects new Chrome releases, submits their info
+// to the main branch, and returns a commit position.
 func GetChromeReleasesInfoActivity(ctx context.Context, otherBrowsers []BuildInfo, isDev bool) (*ChromeReleaseInfo, error) {
-	chromeBuilds, err := getChromeBuilds(ctx)
+	chromeBuilds, err := getChromeBuilds(ctx, httpClient, chromiumDashUrl)
 	if err != nil {
 		return nil, skerr.Wrap(err)
 	}
@@ -85,12 +82,17 @@ func GetChromeReleasesInfoActivity(ctx context.Context, otherBrowsers []BuildInf
 	builds = append(builds, chromeBuilds...)
 	builds = append(builds, otherBrowsers...)
 
-	newBuilds, err := filterBuilds(ctx, builds, isDev)
+	client, err := NewGitChromium(ctx)
 	if err != nil {
 		return nil, skerr.Wrap(err)
 	}
 
-	return commitBuildsInfo(ctx, newBuilds, isDev)
+	newBuilds, err := filterBuilds(ctx, client.repo, builds)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+
+	return commitBuildsInfo(ctx, client, newBuilds, isDev)
 }
 
 type buildInfoEx struct {
@@ -99,15 +101,18 @@ type buildInfoEx struct {
 }
 
 // getChromeBuilds gets the latest Chrome builds for each supported channel/platform from ChromiumDash.
-func getChromeBuilds(ctx context.Context) ([]BuildInfo, error) {
-	resp, err := httputils.GetWithContext(ctx, httpClient, chromiumDashUrl)
+func getChromeBuilds(ctx context.Context, client *http.Client, url string) ([]BuildInfo, error) {
+	resp, err := httputils.GetWithContext(ctx, client, url)
 	if err != nil {
-		sklog.Fatalf("Failed to get ChromiumDash response: %s", err)
+		return nil, skerr.Wrapf(err, "failed to get ChromiumDash response")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, skerr.Fmt("unexpected ChromiumDash status: %s", resp.Status)
+	}
 	var builds []BuildInfo
 	if err := json.NewDecoder(resp.Body).Decode(&builds); err != nil {
-		sklog.Fatalf("Invalid ChromiumDash response:%s, err: %s", resp.Body, err)
+		return nil, skerr.Wrapf(err, "failed to decode ChromiumDash response")
 	}
 
 	// A map to store the latest build for each supported channel/platform.
@@ -147,44 +152,28 @@ func getChromeBuilds(ctx context.Context) ([]BuildInfo, error) {
 	return result, nil
 }
 
-// filterBuilds removes the builds if their version hasn't changed from previous run.
-func filterBuilds(ctx context.Context, builds []BuildInfo, isDev bool) ([]BuildInfo, error) {
-	bucket := chromeInternalBucket
-	if isDev {
-		bucket = chromeExperimentBucket
-	}
-	store, err := NewStore(ctx, bucket, true)
-	if err != nil {
-		return nil, skerr.Wrap(err)
-	}
-
+// filterBuilds removes builds whose version already matches chromium/src main.
+func filterBuilds(ctx context.Context, repo gitiles.GitilesRepo, builds []BuildInfo) ([]BuildInfo, error) {
 	newBuilds := make([]BuildInfo, 0, len(builds))
 	for _, build := range builds {
-		filePath := fmt.Sprintf(cbbRefInfoPath, build.Browser, build.Channel, build.Platform)
-		if store.Exists(filePath) {
-			content, err := store.GetFileContent(filePath)
-			if err != nil {
-				return nil, skerr.Wrap(err)
-			}
-			var gcsBuild BuildInfo
-			if err := json.Unmarshal(content, &gcsBuild); err != nil {
-				return nil, skerr.Wrap(err)
-			}
-			if build.Version == gcsBuild.Version {
-				sklog.Infof("Version did not change. store: %v, repo: %v", gcsBuild, build)
+		repoPath := fmt.Sprintf(cbbRefInfoRepo, build.Browser, build.Channel, build.Platform)
+		content, err := repo.ReadFile(ctx, repoPath)
+		if err != nil {
+			if errors.Is(err, gitiles.ErrNotFound) {
+				sklog.Infof("No history found for %s", repoPath)
+				newBuilds = append(newBuilds, build)
 				continue
 			}
-		} else {
-			sklog.Infof("No history found for %s", filePath)
+			return nil, skerr.Wrapf(err, "failed to read %s from chromium/src", repoPath)
 		}
 
-		// TODO(b/388894957): We may need to update the GCS after committing.
-		jsonData, err := json.MarshalIndent(build, "", "  ")
-		if err != nil {
-			return nil, skerr.Wrap(err)
+		var repoBuild BuildInfo
+		if err := json.Unmarshal(content, &repoBuild); err != nil {
+			return nil, skerr.Wrapf(err, "failed to parse %s", repoPath)
 		}
-		if err := store.WriteFile(filePath, string(jsonData)); err != nil {
-			return nil, skerr.Wrap(err)
+		if build.Version == repoBuild.Version {
+			sklog.Infof("Version did not change. repo: %v, detected: %v", repoBuild, build)
+			continue
 		}
 
 		newBuilds = append(newBuilds, build)
@@ -193,15 +182,11 @@ func filterBuilds(ctx context.Context, builds []BuildInfo, isDev bool) ([]BuildI
 }
 
 // commitBuildsInfo creates JSON files and uploads the associated commit.
-func commitBuildsInfo(ctx context.Context, builds []BuildInfo, isDev bool) (*ChromeReleaseInfo, error) {
+func commitBuildsInfo(ctx context.Context, client *gitClient, builds []BuildInfo, isDev bool) (*ChromeReleaseInfo, error) {
 	sklog.Infof("Builds to commit their info: %v", builds)
 	if len(builds) == 0 {
 		sklog.Infof("No new build was detected.")
 		return nil, nil
-	}
-	client, err := NewGitChromium(ctx)
-	if err != nil {
-		return nil, skerr.Wrap(err)
 	}
 
 	ci, err := client.gerritClient.CreateChange(ctx, "chromium/src", "main", cbbCommitMessage, "", "")
