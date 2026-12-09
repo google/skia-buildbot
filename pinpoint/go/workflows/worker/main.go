@@ -166,7 +166,10 @@ func main() {
 	// CBB workflows and activities registration.
 	w.RegisterActivity(internal.SendEmailActivity)
 	w.RegisterActivity(internal.ReadGitFileActivity)
+	// Kept for Temporal replay compatibility of in-flight workflows; remove in a follow-up.
 	w.RegisterActivity(internal.GetChromeReleasesInfoActivity)
+	w.RegisterActivity(internal.DetectAndUploadReleasesActivity)
+	w.RegisterActivity(internal.WaitForClSubmissionActivity)
 	w.RegisterActivity(internal.CollectBrowserVersionsActivity)
 	w.RegisterActivity(internal.DownloadSafariTPActivity)
 	w.RegisterActivity(internal.UploadCbbResultsActivity)

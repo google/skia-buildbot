@@ -67,11 +67,30 @@ const ClSubmissionTimeout time.Duration = 230 * time.Minute
 
 var (
 	// Activity options for detecting new releases and committing build info to
-	// the chromium/src repository.
+	// the chromium/src repository (legacy combined activity).
 	releaseDetectorActivityOptions = workflow.ActivityOptions{
 		StartToCloseTimeout: NewReleaseWorkflowTimeout,
 		RetryPolicy: &temporal.RetryPolicy{
 			MaximumAttempts: 1,
+		},
+	}
+
+	// Activity options for detecting new releases and uploading the Gerrit CL.
+	detectAndUploadReleasesActivityOptions = workflow.ActivityOptions{
+		StartToCloseTimeout: 10 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: 3,
+		},
+	}
+
+	// Activity options for polling an already-uploaded Gerrit CL until submission.
+	// ScheduleToCloseTimeout bounds total polling time across retries to
+	// NewReleaseWorkflowTimeout so retries cannot multiply the 230m poll window.
+	waitForClSubmissionActivityOptions = workflow.ActivityOptions{
+		ScheduleToCloseTimeout: NewReleaseWorkflowTimeout,
+		StartToCloseTimeout:    NewReleaseWorkflowTimeout,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: 3,
 		},
 	}
 
@@ -169,8 +188,26 @@ func CbbNewReleaseDetectorWorkflow(ctx workflow.Context) (*ChromeReleaseInfo, er
 	otherBrowsers = append(otherBrowsers, edgeVersions...)
 
 	var commitInfo ChromeReleaseInfo
-	if err := workflow.ExecuteActivity(ctx, GetChromeReleasesInfoActivity, otherBrowsers, isDev).Get(ctx, &commitInfo); err != nil {
-		return nil, skerr.Wrap(err)
+	v := workflow.GetVersion(ctx, "split-cbb-release-activities", workflow.DefaultVersion, 1)
+	if v == workflow.DefaultVersion {
+		if err := workflow.ExecuteActivity(ctx, GetChromeReleasesInfoActivity, otherBrowsers, isDev).Get(ctx, &commitInfo); err != nil {
+			sendCbbReleaseDetectorErrorEmail(ctx, err)
+			return nil, skerr.Wrap(err)
+		}
+	} else {
+		detectCtx := workflow.WithActivityOptions(ctx, detectAndUploadReleasesActivityOptions)
+		var pending *PendingReleaseCL
+		if err := workflow.ExecuteActivity(detectCtx, DetectAndUploadReleasesActivity, otherBrowsers, isDev).Get(ctx, &pending); err != nil {
+			sendCbbReleaseDetectorErrorEmail(ctx, err)
+			return nil, skerr.Wrap(err)
+		}
+		if pending != nil && pending.ChangeID != "" {
+			waitCtx := workflow.WithActivityOptions(ctx, waitForClSubmissionActivityOptions)
+			if err := workflow.ExecuteActivity(waitCtx, WaitForClSubmissionActivity, pending).Get(ctx, &commitInfo); err != nil {
+				sendCbbReleaseDetectorErrorEmail(ctx, err)
+				return nil, skerr.Wrap(err)
+			}
+		}
 	}
 	sklog.Infof("commitInfo:%v", commitInfo)
 
@@ -547,6 +584,27 @@ func stpCipdPackagePath(isDev bool) string {
 		return cipdPathExp
 	}
 	return cipdPathProd
+}
+
+func sendCbbReleaseDetectorErrorEmail(ctx workflow.Context, err error) {
+	workflowID := workflow.GetInfo(ctx).WorkflowExecution.ID
+	workflowLink := getWorkflowLink(ctx)
+	subject := "CBB release detection failed"
+	body := fmt.Sprintf(`
+<p>CBB failed to detect or submit new browser release ref info:</p>
+<ul>
+  <li><b>Workflow ID</b>: <code>%[1]s</code></li>
+  <li><b>Workflow Details</b>: <a href=%[2]q>%[3]s</a></li>
+  <li><b>Error</b>: <code>%[4]s</code></li>
+</ul>
+`,
+		html.EscapeString(workflowID),
+		workflowLink,
+		html.EscapeString(workflowLink),
+		html.EscapeString(err.Error()),
+	)
+
+	sendAlertEmail(ctx, []string{errorNotificationEmail}, subject, body)
 }
 
 func sendCbbStpDownloadErrorEmail(ctx workflow.Context, err error) {

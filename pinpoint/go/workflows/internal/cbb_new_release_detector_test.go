@@ -194,11 +194,7 @@ func TestCbbNewReleaseDetectorWorkflow_DownloadSafariTPFails_SendsAlertEmailAndR
 	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
 	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "safari").Return([]BuildInfo{}, nil).Once()
 	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "edge").Return([]BuildInfo{}, nil).Once()
-	env.OnActivity(GetChromeReleasesInfoActivity, mock.Anything, mock.Anything, false).Return(&ChromeReleaseInfo{
-		CommitPosition: "1704567",
-		CommitHash:     "ee7ef8016281439932a81bdac80a66f9a31efb62",
-		Builds:         nil,
-	}, nil).Once()
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, mock.Anything, false).Return((*PendingReleaseCL)(nil), nil).Once()
 	env.OnActivity(DownloadSafariTPActivity, mock.Anything, false).Return("", errors.New("unable to find STP download link for detected OS (macos27)")).Once()
 
 	var capturedTo []string
@@ -245,11 +241,7 @@ func TestCbbNewReleaseDetectorWorkflow_GetBrowserVersionsFails_SendsAlertEmailAn
 		capturedBody = args.Get(3).(string)
 	}).Return(nil).Once()
 
-	env.OnActivity(GetChromeReleasesInfoActivity, mock.Anything, []BuildInfo{edgeBuild}, false).Return(&ChromeReleaseInfo{
-		CommitPosition: "1704567",
-		CommitHash:     "ee7ef8016281439932a81bdac80a66f9a31efb62",
-		Builds:         nil,
-	}, nil).Once()
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, []BuildInfo{edgeBuild}, false).Return((*PendingReleaseCL)(nil), nil).Once()
 	env.OnActivity(DownloadSafariTPActivity, mock.Anything, false).Return("254", nil).Once()
 
 	env.ExecuteWorkflow(CbbNewReleaseDetectorWorkflow)
@@ -305,11 +297,7 @@ func newDetectorTestEnv(recorder *checkRecorder) *testsuite.TestWorkflowEnvironm
 	testSuite.SetMetricsHandler(recorder)
 	env := testSuite.NewTestWorkflowEnvironment()
 	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
-	env.OnActivity(GetChromeReleasesInfoActivity, mock.Anything, mock.Anything, false).Return(&ChromeReleaseInfo{
-		CommitPosition: "1704567",
-		CommitHash:     "ee7ef8016281439932a81bdac80a66f9a31efb62",
-		Builds:         nil,
-	}, nil).Once()
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, mock.Anything, false).Return((*PendingReleaseCL)(nil), nil).Once()
 	return env
 }
 
@@ -391,5 +379,179 @@ func TestCbbNewReleaseDetectorWorkflow_DownloadSafariTPFails_SkipsDailyRun(t *te
 		"browser_versions_safari": true,
 		"browser_versions_edge":   true,
 	}, recorder.passed)
+	env.AssertExpectations(t)
+}
+
+func TestSendCbbReleaseDetectorErrorEmail_DispatchesDiagnosticAlertEmail(t *testing.T) {
+	testSuite := &testsuite.WorkflowTestSuite{}
+	env := testSuite.NewTestWorkflowEnvironment()
+
+	var capturedTo []string
+	var capturedSubject, capturedBody string
+	env.OnActivity(SendEmailActivity, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		capturedTo = args.Get(1).([]string)
+		capturedSubject = args.Get(2).(string)
+		capturedBody = args.Get(3).(string)
+	}).Return(nil).Once()
+
+	env.ExecuteWorkflow(func(ctx workflow.Context) error {
+		sendCbbReleaseDetectorErrorEmail(ctx, errors.New("gerrit <503> & timeout"))
+		return nil
+	})
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	assert.Equal(t, []string{errorNotificationEmail}, capturedTo)
+	assert.Equal(t, "CBB release detection failed", capturedSubject)
+	assert.Contains(t, capturedBody, "https://skia-temporal-ui.corp.goog/namespaces/perf-internal/workflows/")
+	assert.Contains(t, capturedBody, "gerrit &lt;503&gt; &amp; timeout")
+	env.AssertExpectations(t)
+}
+
+func TestCbbNewReleaseDetectorWorkflow_NoNewBuilds_SkipsWaitForClSubmission(t *testing.T) {
+	recorder := newCheckRecorder()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	testSuite.SetMetricsHandler(recorder)
+	env := testSuite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "safari").Return(safariWithStp255, nil).Once()
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "edge").Return([]BuildInfo{edgeStable}, nil).Once()
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, mock.Anything, false).Return((*PendingReleaseCL)(nil), nil).Once()
+	env.OnActivity(DownloadSafariTPActivity, mock.Anything, false).Return("255", nil).Once()
+
+	env.ExecuteWorkflow(CbbNewReleaseDetectorWorkflow)
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	var result ChromeReleaseInfo
+	require.NoError(t, env.GetWorkflowResult(&result))
+	assert.Empty(t, result.Builds)
+	assert.True(t, recorder.passed["daily_run"])
+	env.AssertNotCalled(t, "WaitForClSubmissionActivity", mock.Anything, mock.Anything)
+	env.AssertExpectations(t)
+}
+
+func TestCbbNewReleaseDetectorWorkflow_PendingCL_PollsSubmissionAndReturnsCommitInfo(t *testing.T) {
+	recorder := newCheckRecorder()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	testSuite.SetMetricsHandler(recorder)
+	env := testSuite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "safari").Return(safariWithStp255, nil).Once()
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "edge").Return([]BuildInfo{edgeStable}, nil).Once()
+
+	pending := &PendingReleaseCL{
+		ChangeID: "chromium%2Fsrc~12345",
+		Builds:   []BuildInfo{edgeStable},
+	}
+	expected := &ChromeReleaseInfo{
+		CommitPosition: "1704567",
+		CommitHash:     "ee7ef8016281439932a81bdac80a66f9a31efb62",
+		Builds:         nil,
+	}
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, mock.Anything, false).Return(pending, nil).Once()
+	env.OnActivity(WaitForClSubmissionActivity, mock.Anything, pending).Return(expected, nil).Once()
+	env.OnActivity(DownloadSafariTPActivity, mock.Anything, false).Return("255", nil).Once()
+
+	env.ExecuteWorkflow(CbbNewReleaseDetectorWorkflow)
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	var result ChromeReleaseInfo
+	require.NoError(t, env.GetWorkflowResult(&result))
+	assert.Equal(t, *expected, result)
+	assert.True(t, recorder.passed["daily_run"])
+	env.AssertExpectations(t)
+}
+
+func TestCbbNewReleaseDetectorWorkflow_DetectAndUploadFails_SendsAlertEmailAndSkipsDailyRun(t *testing.T) {
+	recorder := newCheckRecorder()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	testSuite.SetMetricsHandler(recorder)
+	env := testSuite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "safari").Return(safariWithStp255, nil).Once()
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "edge").Return([]BuildInfo{edgeStable}, nil).Once()
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, mock.Anything, false).
+		Return(nil, errors.New("chromiumdash 503 service unavailable"))
+
+	var capturedTo []string
+	var capturedSubject, capturedBody string
+	env.OnActivity(SendEmailActivity, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		capturedTo = args.Get(1).([]string)
+		capturedSubject = args.Get(2).(string)
+		capturedBody = args.Get(3).(string)
+	}).Return(nil).Once()
+
+	env.ExecuteWorkflow(CbbNewReleaseDetectorWorkflow)
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.Error(t, env.GetWorkflowError())
+	assert.Contains(t, env.GetWorkflowError().Error(), "chromiumdash 503 service unavailable")
+	assert.Equal(t, []string{errorNotificationEmail}, capturedTo)
+	assert.Equal(t, "CBB release detection failed", capturedSubject)
+	assert.Contains(t, capturedBody, "chromiumdash 503 service unavailable")
+	assert.False(t, recorder.passed["daily_run"])
+	env.AssertExpectations(t)
+}
+
+func TestCbbNewReleaseDetectorWorkflow_WaitForClSubmissionFails_SendsAlertEmailAndSkipsDailyRun(t *testing.T) {
+	recorder := newCheckRecorder()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	testSuite.SetMetricsHandler(recorder)
+	env := testSuite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "safari").Return(safariWithStp255, nil).Once()
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "edge").Return([]BuildInfo{edgeStable}, nil).Once()
+
+	pending := &PendingReleaseCL{
+		ChangeID: "chromium%2Fsrc~99999",
+		Builds:   []BuildInfo{edgeStable},
+	}
+	env.OnActivity(DetectAndUploadReleasesActivity, mock.Anything, mock.Anything, false).Return(pending, nil).Once()
+	env.OnActivity(WaitForClSubmissionActivity, mock.Anything, pending).
+		Return(nil, errors.New("CL chromium%2Fsrc~99999 was abandoned before submission"))
+
+	var capturedTo []string
+	var capturedSubject, capturedBody string
+	env.OnActivity(SendEmailActivity, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		capturedTo = args.Get(1).([]string)
+		capturedSubject = args.Get(2).(string)
+		capturedBody = args.Get(3).(string)
+	}).Return(nil).Once()
+
+	env.ExecuteWorkflow(CbbNewReleaseDetectorWorkflow)
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.Error(t, env.GetWorkflowError())
+	assert.Contains(t, env.GetWorkflowError().Error(), "CL chromium%2Fsrc~99999 was abandoned before submission")
+	assert.Equal(t, []string{errorNotificationEmail}, capturedTo)
+	assert.Equal(t, "CBB release detection failed", capturedSubject)
+	assert.Contains(t, capturedBody, "CL chromium%2Fsrc~99999 was abandoned before submission")
+	assert.False(t, recorder.passed["daily_run"])
+	env.AssertExpectations(t)
+}
+
+func TestCbbNewReleaseDetectorWorkflow_LegacyVersion_CallsGetChromeReleasesInfoActivity(t *testing.T) {
+	recorder := newCheckRecorder()
+	testSuite := &testsuite.WorkflowTestSuite{}
+	testSuite.SetMetricsHandler(recorder)
+	env := testSuite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(CbbGetBrowserVersionsWorkflow, workflow.RegisterOptions{Name: workflows.CbbGetBrowserVersions})
+	env.OnGetVersion("split-cbb-release-activities", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "safari").Return(safariWithStp255, nil).Once()
+	env.OnWorkflow(workflows.CbbGetBrowserVersions, mock.Anything, "edge").Return([]BuildInfo{edgeStable}, nil).Once()
+	env.OnActivity(GetChromeReleasesInfoActivity, mock.Anything, mock.Anything, false).Return(&ChromeReleaseInfo{
+		CommitPosition: "1704567",
+		CommitHash:     "ee7ef8016281439932a81bdac80a66f9a31efb62",
+		Builds:         nil,
+	}, nil).Once()
+	env.OnActivity(DownloadSafariTPActivity, mock.Anything, false).Return("255", nil).Once()
+
+	env.ExecuteWorkflow(CbbNewReleaseDetectorWorkflow)
+
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	assert.True(t, recorder.passed["daily_run"])
 	env.AssertExpectations(t)
 }
