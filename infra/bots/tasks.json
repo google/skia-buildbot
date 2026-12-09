@@ -378,7 +378,7 @@
         "--cipd",
         "cipd_bin_packages:infra/tools/luci/isolate/${platform}@git_revision:2463c7b26f166ca70e295552bc7be460fb9d96b7",
         "--cipd",
-        "task_drivers:skia/tools/bazel_test_all/${platform}@git_revision:d96cf30a5bf81d756fdd849fb55308454d32f191",
+        "task_drivers:skia/tools/bazel_test_all/${platform}@git_revision:9ed0890d15ea8d90a6ddc5c792484488673f8165",
         "--cipd",
         "bazelisk_linux_amd64:skia/bots/bazelisk_linux_amd64@version:1",
         "--cipd",
