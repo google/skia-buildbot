@@ -728,13 +728,13 @@ cipd.download_http(
     name = "swarming",
     cipd_package = "infra/tools/luci/swarming/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "0460fbe88955ebf576cf01fbe56bf26e8fa19692fbd2b88bbf9e64b8c4227c45",
-        "linux-arm64": "34ed7e68eaedadc956db20678550ca64b2865af686c9970f77641046031d9c7d",
-        "mac-amd64": "cb37fb13c43f016e1f5cc6a30d12092b457466d5fc8098632f718d19a78855a3",
-        "mac-arm64": "9774dbbc2a4f3e14c5ef1e61d347a7e4b3115cb2da71f7b7a35a85f47bada12c",
-        "windows-amd64": "566855adab763f7bd73232ee444a87038a2460855c4f222382a696b3cf03680e",
+        "linux-amd64": "eb6444cb15c14638bf0240e1d3986c93798f2287dbacf3b72113a8fbd6d409e0",
+        "linux-arm64": "78d06c89814aaaa58a60c8890522a5ab3089948c516e039becb4f02140b228f6",
+        "mac-amd64": "8ff04f15d1fb79db6a0a62a9637333ed4a6d90ff6aed1768c7fb5109a7206b0d",
+        "mac-arm64": "61e51dbdab8b33c167b7e56b384bf9f1d3ddd9fe631417a3663085183d72b7c6",
+        "windows-amd64": "c48357b88917254f782dafc09e5c640722c034cf23abd11bb206ef86766cda6a",
     },
-    tag = "git_revision:89f3e10981423f454b91f8b548712489e089827d",
+    tag = "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
 )
 use_repo(cipd, "swarming_linux-amd64")
 
