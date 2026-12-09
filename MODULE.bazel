@@ -700,13 +700,13 @@ cipd.download_http(
     name = "isolate",
     cipd_package = "infra/tools/luci/isolate/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "39604cec4123b52a83d1243707e28ca5ae4bd8b3e33882b552b0bb4b56c391a5",
-        "linux-arm64": "c7999d35f3a2a31b8a14b47959b823d21de3179e15435982fccb84fd27a4f19c",
-        "mac-amd64": "026df2d8b2c2d2c3bdbe596b024c24c53d84ae65ec5ef719dbf00cfcbb7fa7db",
-        "mac-arm64": "737f6df2a16d7e68326caddc544d0c39bff9b923dd373cfea841f1d57886d205",
-        "windows-amd64": "dd2b749f4fe769db1f7cc888e931609a253ce27d762e9c826d9a237615a0ad46",
+        "linux-amd64": "dfae09e2e0eb1b82b0059e3049f1eaaeb53fc49e9b1592e07562c9af99aa3365",
+        "linux-arm64": "9a776ac128d2685da5e50ef433d4143a66030578daa393573913008284bb0714",
+        "mac-amd64": "9d4ab9c0fc514586add6cba3e958c10e45429382193281d7acc02d632c24611a",
+        "mac-arm64": "ba2c15729d4143bf909ac9472271b058235a8df706973fdb31e27b29bab36521",
+        "windows-amd64": "37b4a6d361651175c27782ffdd3c4c8ea2588688743d9ec8cf95fb5f3524418e",
     },
-    tag = "git_revision:2463c7b26f166ca70e295552bc7be460fb9d96b7",
+    tag = "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
 )
 use_repo(cipd, "isolate_linux-amd64")
 
