@@ -151,8 +151,21 @@
       "repo_url": "https://chromium.googlesource.com/devtools/devtools-frontend",
       "git_branch": "main",
       "package_json_dir": "",
-      "packages_allow_list": [],
-      "trusted_scopes": [],
+      "packages_allow_list": [
+        {
+          "name": "devtools-protocol",
+          "version": "*"
+        },
+        {
+          "name": "puppeteer",
+          "version": "*"
+        },
+        {
+          "name": "puppeteer-core",
+          "version": "*"
+        }
+      ],
+      "trusted_scopes": ["@puppeteer/"],
       "audit_dev_dependencies": false,
       "issue_tracker_config": {
         "owner": "alexrudenko@google.com"
