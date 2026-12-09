@@ -644,13 +644,13 @@ cipd.download_http(
     name = "git_wrapper",
     cipd_package = "infra/tools/git/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "7504e18e9e8fcee24ba24477019632cb4d3b4d1e59a053a40da21a37011eb84c",
-        "linux-arm64": "9c2417cbeef0eae4e38079c9707b3d7773f7267cabb6b9e1c9e295007a687c73",
-        "mac-amd64": "f70a62a1bda68c97c31e3757816537871e930428a827a7d97836844e50f66d1b",
-        "mac-arm64": "ac9b5595f30e7379e3abed910bf685549b2c02ac89c7e6e21aeced450f7b6d17",
-        "windows-amd64": "135ac97429644ef0ec6714e941823f6fcd8fd55188b101e0c8b5b3f1c918c15f",
+        "linux-amd64": "5c18a3aaa7748b94486c337956db0dd07d74ff1596000908f174f884949c9fda",
+        "linux-arm64": "bdf88ea84a40b278043af58ea77d58a53a45156cf911d33ad37f41d83a641dc0",
+        "mac-amd64": "719e4a13690f59a065910ba09542665e62fa206580cb5fbfd3510da864c8152f",
+        "mac-arm64": "98cbc290b723169a44ff96f076e3c2227a82e5ec1301e6ef7dc8296ed6b61e0b",
+        "windows-amd64": "095d33e4990650ae1801bad943a4d4bf80be5d0991ecba58319dcb6c6b530507",
     },
-    tag = "git_revision:2463c7b26f166ca70e295552bc7be460fb9d96b7",
+    tag = "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
 )
 use_repo(cipd, "git_wrapper_linux-amd64")
 
