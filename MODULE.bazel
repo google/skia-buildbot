@@ -831,13 +831,13 @@ cipd.download_http(
     name = "presubmit",
     cipd_package = "skia/tools/presubmit/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "2034bb5a856fad0797a273ef04a1fb3c46ce67e63abc9b52794a63084418850c",
-        "linux-arm64": "1f7210b3c2fd11d018ca7cd162f4499d1717f7d511c768cbb8cfa33a746894d4",
-        "mac-amd64": "274b594b56e88e2bb980e440d0a913055ab69f034d0eb5468138122118de59b1",
-        "mac-arm64": "544d8e30776af3ccfc94fb6b26601584955e2a1605464b382b6a1e6d08f971c4",
-        "windows-amd64": "9b436808bc5033d78c5c05bff6e3ae7dcc49e5e0a185d3ab190050db1cb51b77",
+        "linux-amd64": "ac8ab9a686b4bbca9ae3596eb9c10b13175b81abe5d293b7a9b7d930b61ce4f2",
+        "linux-arm64": "590572ebde67aa95d9c72bf0e1bfda846acc48a3c72997b2deb904a025509984",
+        "mac-amd64": "20a18e1c2d8781eeecb9d2e9f25c67582a96d8097cfef54355bbc68610f739a2",
+        "mac-arm64": "a8478340c45fbe47511f4781569111954d56f554d184c5f022ec0f69baf277ed",
+        "windows-amd64": "77246397b336d3701306322d1ace04ec72862bcdc9bea99a9226300a2c7ced27",
     },
-    tag = "git_revision:d96cf30a5bf81d756fdd849fb55308454d32f191",
+    tag = "git_revision:9ed0890d15ea8d90a6ddc5c792484488673f8165",
 )
 use_repo(cipd, "presubmit_linux-amd64")
 
