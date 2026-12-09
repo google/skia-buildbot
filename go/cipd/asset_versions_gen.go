@@ -16,7 +16,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/cipd/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/cipd/${platform}",
-		Version: "git_revision:cbddfb609b0e91623782f114a7f28f9afbda6cfb",
+		Version: "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
 	},
 	"infra/tools/git/${platform}": {
 		Path:    ".",
