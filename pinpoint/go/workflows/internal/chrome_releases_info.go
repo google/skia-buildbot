@@ -12,11 +12,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cenkalti/backoff"
 
 	"go.skia.org/infra/go/gerrit"
 	"go.skia.org/infra/go/gitiles"
@@ -55,6 +58,10 @@ const (
 	// e.g. "  Cr-Commit-Position: refs/heads/main@{#99999}"
 	// match[1] == "99999"
 	clCommitNumber = ".*Cr-Commit-Position: refs/heads/main@{#(\\d+)}"
+
+	// maxConsecutivePollErrors is the number of consecutive transient GetChange
+	// errors tolerated in waitForSubmitCl before failing.
+	maxConsecutivePollErrors = 10
 )
 
 var (
@@ -67,6 +74,40 @@ var (
 		"Android": "android",
 		"Mac":     "mac",
 		"Windows": "windows",
+	}
+
+	clCommitNumberRe = regexp.MustCompile(clCommitNumber)
+
+	// errPatchsetNotVisible signals that Gerrit has not yet surfaced the
+	// newly published patchset after PublishChangeEdit.
+	errPatchsetNotVisible = errors.New("published patchset not yet visible")
+
+	// Backoff and polling intervals, exposed as package variables so unit tests
+	// can override them without real sleeps.
+	gerritRetryInitialInterval = time.Second
+	gerritRetryMaxInterval     = 16 * time.Second
+	gerritRetryMaxElapsedTime  = time.Minute
+	clSubmitPollInterval       = 10 * time.Second
+
+	// transientGerritErrorSubstrings matches HTTP error strings formatted by
+	// go/gerrit for eventual-consistency and transient server failures.
+	transientGerritErrorSubstrings = []string{
+		"404 not found",
+		"(404)",
+		"resource not found:",
+		"no edit exists",
+		"(500)",
+		"(502)",
+		"(503)",
+		"(504)",
+		": 500 ",
+		": 502 ",
+		": 503 ",
+		": 504 ",
+		"500 internal server error",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
 	}
 )
 
@@ -181,8 +222,55 @@ func filterBuilds(ctx context.Context, repo gitiles.GitilesRepo, builds []BuildI
 	return newBuilds, nil
 }
 
+func isTransientGerritError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, gerrit.ErrNotFound) ||
+		errors.Is(err, errPatchsetNotVisible) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	lowerMsg := strings.ToLower(err.Error())
+	for _, substr := range transientGerritErrorSubstrings {
+		if strings.Contains(lowerMsg, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryTransientGerrit retries op with bounded exponential backoff on transient
+// Gerrit eventual-consistency and server errors, stopping immediately on
+// permanent 4xx errors or context cancellation.
+func retryTransientGerrit(ctx context.Context, opName string, op func() error) error {
+	exp := &backoff.ExponentialBackOff{
+		InitialInterval:     gerritRetryInitialInterval,
+		RandomizationFactor: 0.5,
+		Multiplier:          2,
+		MaxInterval:         gerritRetryMaxInterval,
+		MaxElapsedTime:      gerritRetryMaxElapsedTime,
+		Clock:               backoff.SystemClock,
+	}
+	return skerr.Wrap(backoff.Retry(func() error {
+		err := op()
+		if err == nil {
+			return nil
+		}
+		if !isTransientGerritError(err) {
+			return backoff.Permanent(err)
+		}
+		sklog.Warningf("Transient Gerrit error during %s, retrying: %v", opName, err)
+		return err
+	}, backoff.WithContext(exp, ctx)))
+}
+
 // commitBuildsInfo creates JSON files and uploads the associated commit.
-func commitBuildsInfo(ctx context.Context, client *gitClient, builds []BuildInfo, isDev bool) (*ChromeReleaseInfo, error) {
+func commitBuildsInfo(ctx context.Context, client *gitClient, builds []BuildInfo, isDev bool) (releaseInfo *ChromeReleaseInfo, retErr error) {
 	sklog.Infof("Builds to commit their info: %v", builds)
 	if len(builds) == 0 {
 		sklog.Infof("No new build was detected.")
@@ -194,27 +282,72 @@ func commitBuildsInfo(ctx context.Context, client *gitClient, builds []BuildInfo
 		return nil, skerr.Wrapf(err, "Failed to create Gerrit change.")
 	}
 	sklog.Infof("Gerrit change created successfully, change ID: %s", ci.Id)
+
+	// Abandon the draft CL if a failure occurs before SetReview hands it off
+	// to rubber-stamper, so incomplete or empty CLs are not left orphaned.
+	abandonOnErr := true
+	defer func() {
+		if retErr == nil || !abandonOnErr {
+			return
+		}
+		abandonCtx := context.WithoutCancel(ctx)
+		if gerritRetryMaxElapsedTime > 0 {
+			var cancel context.CancelFunc
+			abandonCtx, cancel = context.WithTimeout(abandonCtx, gerritRetryMaxElapsedTime)
+			defer cancel()
+		}
+		abandonErr := retryTransientGerrit(abandonCtx, "Abandon", func() error {
+			return client.gerritClient.Abandon(abandonCtx, ci, "Abandoning incomplete CBB autoroll CL after error")
+		})
+		if abandonErr != nil {
+			sklog.Errorf("Failed to abandon incomplete Gerrit change %s: %v", ci.Id, abandonErr)
+		}
+	}()
+
 	for _, build := range builds {
 		filename := fmt.Sprintf(cbbRefInfoRepo, build.Browser, build.Channel, build.Platform)
 		jsonData, err := json.MarshalIndent(build, "", "  ")
 		if err != nil {
 			return nil, skerr.Wrapf(err, "Failed to convert %v to JSON", build)
 		}
-		err = client.gerritClient.EditFile(ctx, ci, filename, string(jsonData))
+		err = retryTransientGerrit(ctx, fmt.Sprintf("EditFile(%s)", filename), func() error {
+			editErr := client.gerritClient.EditFile(ctx, ci, filename, string(jsonData))
+			if editErr != nil && strings.Contains(editErr.Error(), gerrit.ErrNoChanges) {
+				sklog.Infof("No changes for %s in Gerrit change %s, skipping.", filename, ci.Id)
+				return nil
+			}
+			return skerr.Wrap(editErr)
+		})
 		if err != nil {
 			return nil, skerr.Wrapf(err, "Failed to add %s to Gerrit change", filename)
 		}
 	}
 
-	err = client.gerritClient.PublishChangeEdit(ctx, ci)
+	err = retryTransientGerrit(ctx, "PublishChangeEdit", func() error {
+		return client.gerritClient.PublishChangeEdit(ctx, ci)
+	})
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to publish the change to Gerrit.")
 	}
-	// Must call GetChange to refresh the ChangeInfo, otherwise SetReview will fail.
-	ci, err = client.gerritClient.GetChange(ctx, ci.Id)
+
+	// Refresh ChangeInfo and wait for the published patchset (patchset 2+) to
+	// become visible; otherwise SetReview votes on empty patchset 1.
+	var refreshed *gerrit.ChangeInfo
+	err = retryTransientGerrit(ctx, "GetChange", func() error {
+		var getErr error
+		refreshed, getErr = client.gerritClient.GetChange(ctx, ci.Id)
+		if getErr != nil {
+			return skerr.Wrap(getErr)
+		}
+		if len(refreshed.Patchsets) < 2 {
+			return skerr.Wrap(errPatchsetNotVisible)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to refresh change info after publishing edit.")
 	}
+	ci = refreshed
 
 	if isDev {
 		// During dev testing, we create the CL but don't submit it.
@@ -223,10 +356,13 @@ func commitBuildsInfo(ctx context.Context, client *gitClient, builds []BuildInfo
 
 	labels := map[string]int{"Auto-Submit": 1}
 	reviewers := []string{"rubber-stamper@appspot.gserviceaccount.com"}
-	err = client.gerritClient.SetReview(ctx, ci, "", labels, reviewers, "", nil, "", 0, nil)
+	err = retryTransientGerrit(ctx, "SetReview", func() error {
+		return client.gerritClient.SetReview(ctx, ci, "", labels, reviewers, "", nil, "", 0, nil)
+	})
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to set review info on Gerrit.")
 	}
+	abandonOnErr = false
 	sklog.Infof("Change published to Gerrit, change ID: %v", ci.Issue)
 
 	return waitForSubmitCl(ctx, client, ci, builds)
@@ -234,43 +370,71 @@ func commitBuildsInfo(ctx context.Context, client *gitClient, builds []BuildInfo
 
 // waitForSubmitCl waits for the 'rubber-stamper' to submit uploaded CLs, then
 // returns the commit position.
-func waitForSubmitCl(ctx context.Context, client *gitClient, ci *gerrit.ChangeInfo, builds []BuildInfo) (releaseInfo *ChromeReleaseInfo, err error) {
-	var commitPosition string
+func waitForSubmitCl(ctx context.Context, client *gitClient, ci *gerrit.ChangeInfo, builds []BuildInfo) (*ChromeReleaseInfo, error) {
 	sklog.Infof("Waiting for CL to be submitted.")
 	start := time.Now()
+	consecutivePollErrors := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, skerr.Wrapf(err, "waitForSubmitCl canceled while waiting for CL %s", ci.Id)
+		}
 		if time.Since(start) > ClSubmissionTimeout {
 			return nil, skerr.Fmt("waitForSubmitCl timeout!")
 		}
-		// Refresh the change info to get the latest CL status.
-		ci, err = client.gerritClient.GetChange(ctx, ci.Id)
+
+		refreshed, err := client.gerritClient.GetChange(ctx, ci.Id)
 		if err != nil {
-			return nil, skerr.Wrapf(err, "Failed to refresh change info.")
-		}
-		if ci.Committed {
-			commitHash := ci.Patchsets[len(ci.Patchsets)-1].ID
-			commit, err := client.gerritClient.GetCommit(ctx, ci.Issue, commitHash)
-			if err != nil {
-				return nil, skerr.Wrapf(err, "Failed to get commit info")
+			if ctx.Err() != nil {
+				return nil, skerr.Wrapf(ctx.Err(), "waitForSubmitCl canceled while polling CL %s", ci.Id)
 			}
-			re := regexp.MustCompile(clCommitNumber)
-			match := re.FindStringSubmatch(commit.Message)
-			if len(match) != 2 {
-				return nil, skerr.Fmt("Failed to detect Commit Number: %s", commit.Message)
+			if !isTransientGerritError(err) {
+				return nil, skerr.Wrapf(err, "Failed to refresh change info.")
 			}
-			commitPosition = match[1]
-			sklog.Infof("Detected commit number=%s", commitPosition)
-			releaseInfo = &ChromeReleaseInfo{
-				CommitPosition: commitPosition,
-				CommitHash:     commitHash,
-				Builds:         builds,
+			consecutivePollErrors++
+			sklog.Warningf("Transient GetChange error while polling CL %s (%d/%d): %v", ci.Id, consecutivePollErrors, maxConsecutivePollErrors, err)
+			if consecutivePollErrors >= maxConsecutivePollErrors {
+				return nil, skerr.Wrapf(err, "Failed to refresh change info after %d consecutive errors", consecutivePollErrors)
 			}
-			return releaseInfo, nil
 		} else {
+			consecutivePollErrors = 0
+			ci = refreshed
+			if ci.Status == gerrit.ChangeStatusAbandoned {
+				return nil, skerr.Fmt("CL %s was abandoned before submission", ci.Id)
+			}
+			if ci.Committed {
+				if len(ci.Patchsets) == 0 {
+					return nil, skerr.Fmt("committed CL %s has no patchsets", ci.Id)
+				}
+				commitHash := ci.Patchsets[len(ci.Patchsets)-1].ID
+				var commit *gerrit.CommitInfo
+				err := retryTransientGerrit(ctx, "GetCommit", func() error {
+					var commitErr error
+					commit, commitErr = client.gerritClient.GetCommit(ctx, ci.Issue, commitHash)
+					return skerr.Wrap(commitErr)
+				})
+				if err != nil {
+					return nil, skerr.Wrapf(err, "Failed to get commit info")
+				}
+				match := clCommitNumberRe.FindStringSubmatch(commit.Message)
+				if len(match) != 2 {
+					return nil, skerr.Fmt("Failed to detect Commit Number: %s", commit.Message)
+				}
+				commitPosition := match[1]
+				sklog.Infof("Detected commit number=%s", commitPosition)
+				return &ChromeReleaseInfo{
+					CommitPosition: commitPosition,
+					CommitHash:     commitHash,
+					Builds:         builds,
+				}, nil
+			}
 			sklog.Infof("CL status: %s", ci.Status)
 		}
 
-		time.Sleep(10 * time.Second)
+		select {
+		case <-ctx.Done():
+			return nil, skerr.Wrapf(ctx.Err(), "waitForSubmitCl canceled while waiting for CL %s", ci.Id)
+		case <-time.After(clSubmitPollInterval):
+		}
 	}
 }
 
