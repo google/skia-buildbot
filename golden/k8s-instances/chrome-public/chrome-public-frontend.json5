@@ -36,6 +36,7 @@
         "Nexus 7",
         "Pixel 2",
         "Pixel 3 XL",
+        "sdk_gphone16k_x86_64",
         "sdk_gphone64_x86_64"
       ],
       sdk_version: [
@@ -46,7 +47,8 @@
         "28",
         "32",
         "35",
-        "36"
+        "36",
+        "37"
       ]
     },
     "android-vr-render-tests": {}, // Everything public for this corpus
