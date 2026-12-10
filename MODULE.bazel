@@ -470,7 +470,7 @@ use_repo(oci, "pinned_jsfiddle")
 # Debugger's version of CanvasKit is built with different flags
 oci.pull(
     name = "pinned_debugger",
-    digest = "sha256:55de752690c00ee93c17a84fed49d712759e1d7ab4f8e7667a0fc12bdcadefd7",
+    digest = "sha256:8d2c3cdb69c45723a7d5589978a20e20e2e5cd63d065e2f1142e5fc7afb4fcf3",
     image = "gcr.io/skia-public/debugger-app-final",
 )
 use_repo(oci, "pinned_debugger")
