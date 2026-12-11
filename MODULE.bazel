@@ -531,7 +531,7 @@ use_repo(oci, "envoy_alpine")
 # Pulls the node alpine container, needed by npm-audit-mirror.
 oci.pull(
     name = "node_alpine",
-    digest = "sha256:65fb44a19eb983bc475aebef8ca3416da172e5b7b0e52418cca100997959ca6e",  # index.docker.io/node:current-alpine3.24 as of Oct 28, 2026.
+    digest = "sha256:1901ffc4729c63a7d7da13cd16ed929906263dae22d7f6dad02bdbb0dd4ecad8",  # index.docker.io/node:current-alpine (linux/amd64; node 26.15.0, alpine 3.25.0) as of Dec 9, 2026.
     image = "docker.io/library/node",
 )
 use_repo(oci, "node_alpine")
