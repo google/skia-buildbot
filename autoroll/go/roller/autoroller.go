@@ -120,7 +120,7 @@ type AutoRoller struct {
 }
 
 // NewAutoRoller returns an AutoRoller instance.
-func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, chatBotConfigReader chatbot.ConfigReader, g gerrit.GerritInterface, githubClient *github.GitHub, workdir, serverURL string, gcsClient gcs.GCSClient, client *http.Client, rollerName string, local bool, statusDB status.DB, manualRollDB manual.DB, cleanupDB roller_cleanup.DB) (*AutoRoller, error) {
+func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, chatBotConfigReader chatbot.ConfigReader, g gerrit.GerritInterface, githubClient *github.GitHub, workdir, serverURL string, gcsClient gcs.GCSClient, client *http.Client, rollerName string, local bool, statusDB status.DB, rollsDB recent_rolls.DB, manualRollDB manual.DB, cleanupDB roller_cleanup.DB) (*AutoRoller, error) {
 	// Validation and setup.
 	if err := c.Validate(); err != nil {
 		return nil, skerr.Wrapf(err, "Failed to validate config")
@@ -225,7 +225,7 @@ func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, 
 	arb.reportedRevs = reportedRevs
 
 	sklog.Info("Creating roll history")
-	recent, err := recent_rolls.NewRecentRolls(ctx, recent_rolls.NewDatastoreRollsDB(ctx), rollerName)
+	recent, err := recent_rolls.NewRecentRolls(ctx, rollsDB, rollerName)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to create recent rolls DB")
 	}
@@ -871,6 +871,7 @@ func (r *AutoRoller) updateStatus(ctx context.Context, replaceLastError bool, la
 		IssueUrlBase:       r.codereview.GetIssueUrlBase(),
 		LastRoll:           r.recent.LastRoll(),
 		NotRolledRevisions: notRolledRevs,
+		ParentName:         r.cfg.ParentDisplayName,
 		Recent:             recent,
 		Status:             string(r.sm.Current()),
 		ThrottledUntil:     throttledUntil,

@@ -3,23 +3,35 @@ load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "recent_rolls",
-    srcs = ["recent_rolls.go"],
+    srcs = [
+        "bigquery.go",
+        "multi.go",
+        "recent_rolls.go",
+    ],
     importpath = "go.skia.org/infra/autoroll/go/recent_rolls",
     visibility = ["//visibility:public"],
     deps = [
         "//go/autoroll",
         "//go/ds",
+        "//go/metrics2",
+        "//go/now",
         "//go/skerr",
         "//go/sklog",
         "//go/util",
+        "@com_google_cloud_go_bigquery//:bigquery",
         "@com_google_cloud_go_datastore//:datastore",
         "@org_golang_google_api//iterator",
+        "@org_golang_google_api//option",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
 go_test(
     name = "recent_rolls_test",
-    srcs = ["recent_test.go"],
+    srcs = [
+        "bigquery_test.go",
+        "recent_test.go",
+    ],
     embed = [":recent_rolls"],
     # Datastore tests fail intermittently when running locally (i.e. not on RBE) due to tests
     # running in parallel against the same Datastore emulator instance:
@@ -35,7 +47,9 @@ go_test(
         "//go/deepequal/assertdeep",
         "//go/ds",
         "//go/ds/testutil",
+        "//go/now",
         "@com_github_google_uuid//:uuid",
         "@com_github_stretchr_testify//require",
+        "@com_google_cloud_go_bigquery//:bigquery",
     ],
 )

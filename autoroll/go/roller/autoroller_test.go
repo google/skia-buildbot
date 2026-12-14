@@ -22,6 +22,7 @@ import (
 	manual_mocks "go.skia.org/infra/autoroll/go/manual/mocks"
 	"go.skia.org/infra/autoroll/go/modes"
 	modes_mocks "go.skia.org/infra/autoroll/go/modes/mocks"
+	"go.skia.org/infra/autoroll/go/recent_rolls"
 	"go.skia.org/infra/autoroll/go/revision"
 	"go.skia.org/infra/autoroll/go/roller_cleanup"
 	roller_cleanup_mocks "go.skia.org/infra/autoroll/go/roller_cleanup/mocks"
@@ -282,7 +283,7 @@ func TestRepoManagerInitFailed(t *testing.T) {
 	}).Return(nil)
 
 	// Attempt to create the roller, ensure that it fails.
-	_, err := NewAutoRoller(ctx, cfg, nil, chatbotCfgReader, gerritClient, githubClient, workdir, serverURL, gcsClient, httpClient, rollerName, local, statusDB, manualRollDB, cleanupDB)
+	_, err := NewAutoRoller(ctx, cfg, nil, chatbotCfgReader, gerritClient, githubClient, workdir, serverURL, gcsClient, httpClient, rollerName, local, statusDB, recent_rolls.NewDatastoreRollsDB(ctx), manualRollDB, cleanupDB)
 	require.ErrorContains(t, err, "mocked gclient error")
 
 	// Ensure all of our mocks were called.

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"cloud.google.com/go/bigquery"
 	"cloud.google.com/go/datastore"
 	"cloud.google.com/go/storage"
 	"github.com/go-chi/chi/v5"
@@ -30,6 +31,7 @@ import (
 	"go.skia.org/infra/autoroll/go/config/db"
 	"go.skia.org/infra/autoroll/go/config/deepvalidation"
 	"go.skia.org/infra/autoroll/go/manual"
+	"go.skia.org/infra/autoroll/go/recent_rolls"
 	"go.skia.org/infra/autoroll/go/repo_manager/parent"
 	"go.skia.org/infra/autoroll/go/roller"
 	"go.skia.org/infra/autoroll/go/roller_cleanup"
@@ -86,6 +88,8 @@ var (
 	configFile         = common.NewMultiStringFlag("config_file", nil, "Configuration file(s) to use, mutually exclusive with --config.")
 	skipConfigFile     = common.NewMultiStringFlag("skip-config-file", nil, "Regular expression(s) indicating config files to skip. Only valid with --config_file.")
 	firestoreInstance  = flag.String("firestore_instance", "", "Firestore instance to use, eg. \"production\"")
+	bigqueryProject    = flag.String("bigquery_project", "", "If set, dual-write roller status and roll history to BigQuery in this GCP project.")
+	bigqueryDataset    = flag.String("bigquery_dataset", status.DefaultBigQueryDataset, "BigQuery dataset name when --bigquery_project is set.")
 	local              = flag.Bool("local", false, "Running locally if true. As opposed to in production.")
 	port               = flag.String("port", ":8000", "HTTP service port.")
 	promPort           = flag.String("prom_port", ":20000", "Metrics service address (e.g., ':10110')")
@@ -241,13 +245,16 @@ func main() {
 		datastore.ScopeDatastore,
 		"https://www.googleapis.com/auth/devstorage.read_only",
 	}
+	if *bigqueryProject != "" {
+		scopes = append(scopes, bigquery.Scope)
+	}
 	if os.Getenv("LUCI_CONTEXT") != "" && os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") == "" {
 		ts, err = luciauth.NewLUCIContextTokenSource(scopes...)
 	} else {
 		ts, err = google.DefaultTokenSource(ctx, scopes...)
-		if err != nil {
-			sklog.Fatal(err)
-		}
+	}
+	if err != nil {
+		sklog.Fatal(err)
 	}
 	client := clientConfig(ts).Client()
 
@@ -457,6 +464,28 @@ func main() {
 	if err != nil {
 		sklog.Fatalf("Failed to create status DB: %s", err)
 	}
+	var rollsDB recent_rolls.DB = recent_rolls.NewDatastoreRollsDB(ctx)
+	if *bigqueryProject != "" {
+		sklog.Infof("Enabling BigQuery status and rolls DB dual-write to %s.%s.", *bigqueryProject, *bigqueryDataset)
+		bqStatusDB, err := status.NewBigQueryDB(ctx, *bigqueryProject, *bigqueryDataset, ts)
+		if err != nil {
+			sklog.Fatalf("Failed to create BigQuery status DB: %s", err)
+		}
+		statusDB, err = status.NewMultiDB([]status.DB{statusDB, status.NewBestEffortDB(bqStatusDB)})
+		if err != nil {
+			sklog.Fatalf("Failed to create multi status DB: %s", err)
+		}
+		bqRollsDB, err := recent_rolls.NewBigQueryDB(ctx, *bigqueryProject, *bigqueryDataset, ts)
+		if err != nil {
+			sklog.Fatalf("Failed to create BigQuery rolls DB: %s", err)
+		}
+		defer util.Close(bqRollsDB)
+		rollsDB, err = recent_rolls.NewMultiDB([]recent_rolls.DB{rollsDB, recent_rolls.NewBestEffortDB(bqRollsDB)})
+		if err != nil {
+			sklog.Fatalf("Failed to create multi rolls DB: %s", err)
+		}
+	}
+	defer util.Close(statusDB)
 
 	sklog.Info("Creating manual roll DB.")
 	manualRolls, err := manual.NewDBWithParams(ctx, firestore.FIRESTORE_PROJECT, *firestoreInstance, ts)
@@ -480,7 +509,7 @@ func main() {
 		httputils.RunHealthCheckServer(*port)
 	}
 
-	arb, err := roller.NewAutoRoller(ctx, cfg, emailer, chatBotConfigReader, g, githubClient, *workdir, serverURL, gcsClient, client, rollerName, *local, statusDB, manualRolls, rollerCleanup)
+	arb, err := roller.NewAutoRoller(ctx, cfg, emailer, chatBotConfigReader, g, githubClient, *workdir, serverURL, gcsClient, client, rollerName, *local, statusDB, rollsDB, manualRolls, rollerCleanup)
 	if err != nil {
 		sklog.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func setup(t *testing.T) (context.Context, *AutoRoller, *git_testutils.GitBuilde
 		},
 		ParentDisplayName: "test-parent",
 		RollerName:        "test-roller",
-	}, urlmock.Client(), nil)
+	}, urlmock.Client(), nil, recent_rolls.NewDatastoreRollsDB(ctx))
 	require.NoError(t, err)
 	return ctx, a, gb, mockChild, func() {
 		gb.Cleanup()

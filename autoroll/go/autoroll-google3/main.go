@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"time"
 
+	"cloud.google.com/go/bigquery"
 	"cloud.google.com/go/datastore"
 	"github.com/go-chi/chi/v5"
 	"go.skia.org/infra/autoroll/go/config"
 	"go.skia.org/infra/autoroll/go/config/db"
+	"go.skia.org/infra/autoroll/go/recent_rolls"
 	"go.skia.org/infra/autoroll/go/status"
 	"go.skia.org/infra/go/auth"
 	"go.skia.org/infra/go/common"
@@ -22,6 +24,7 @@ import (
 	"go.skia.org/infra/go/firestore"
 	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/sklog"
+	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/go/webhook"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/option"
@@ -39,6 +42,8 @@ var (
 	childRepo         = flag.String("child_repo", "", "Git repo URL of the child.")
 	childDisplayName  = flag.String("child_display_name", "", "Display name of the child.")
 	firestoreInstance = flag.String("firestore_instance", "", "Firestore instance to use, eg. \"production\"")
+	bigqueryProject   = flag.String("bigquery_project", "", "If set, dual-write roller status and roll history to BigQuery in this GCP project.")
+	bigqueryDataset   = flag.String("bigquery_dataset", status.DefaultBigQueryDataset, "BigQuery dataset name when --bigquery_project is set.")
 	local             = flag.Bool("local", false, "Running locally if true. As opposed to in production.")
 	port              = flag.String("port", ":8000", "HTTP service port (e.g., ':8000')")
 	promPort          = flag.String("prom_port", ":20000", "Metrics service address (e.g., ':10110')")
@@ -90,7 +95,11 @@ func main() {
 
 	ctx := context.Background()
 
-	ts, err := google.DefaultTokenSource(ctx, auth.ScopeUserinfoEmail, auth.ScopeGerrit, datastore.ScopeDatastore)
+	scopes := []string{auth.ScopeUserinfoEmail, auth.ScopeGerrit, datastore.ScopeDatastore}
+	if *bigqueryProject != "" {
+		scopes = append(scopes, bigquery.Scope)
+	}
+	ts, err := google.DefaultTokenSource(ctx, scopes...)
 	if err != nil {
 		sklog.Fatal(err)
 	}
@@ -121,7 +130,29 @@ func main() {
 	if err != nil {
 		sklog.Fatalf("Failed to create status DB: %s", err)
 	}
-	arb, err := NewAutoRoller(ctx, &cfg, client, statusDB)
+	var rollsDB recent_rolls.DB = recent_rolls.NewDatastoreRollsDB(ctx)
+	if *bigqueryProject != "" {
+		sklog.Infof("Enabling BigQuery status and rolls DB dual-write to %s.%s.", *bigqueryProject, *bigqueryDataset)
+		bqStatusDB, err := status.NewBigQueryDB(ctx, *bigqueryProject, *bigqueryDataset, ts)
+		if err != nil {
+			sklog.Fatalf("Failed to create BigQuery status DB: %s", err)
+		}
+		statusDB, err = status.NewMultiDB([]status.DB{statusDB, status.NewBestEffortDB(bqStatusDB)})
+		if err != nil {
+			sklog.Fatalf("Failed to create multi status DB: %s", err)
+		}
+		bqRollsDB, err := recent_rolls.NewBigQueryDB(ctx, *bigqueryProject, *bigqueryDataset, ts)
+		if err != nil {
+			sklog.Fatalf("Failed to create BigQuery rolls DB: %s", err)
+		}
+		defer util.Close(bqRollsDB)
+		rollsDB, err = recent_rolls.NewMultiDB([]recent_rolls.DB{rollsDB, recent_rolls.NewBestEffortDB(bqRollsDB)})
+		if err != nil {
+			sklog.Fatalf("Failed to create multi rolls DB: %s", err)
+		}
+	}
+	defer util.Close(statusDB)
+	arb, err := NewAutoRoller(ctx, &cfg, client, statusDB, rollsDB)
 	if err != nil {
 		sklog.Fatal(err)
 	}

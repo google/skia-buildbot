@@ -60,6 +60,7 @@ go_test(
         "//autoroll/go/manual/mocks",
         "//autoroll/go/modes",
         "//autoroll/go/modes/mocks",
+        "//autoroll/go/recent_rolls",
         "//autoroll/go/revision",
         "//autoroll/go/roller_cleanup",
         "//autoroll/go/roller_cleanup/mocks",
