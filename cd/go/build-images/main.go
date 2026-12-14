@@ -7,7 +7,8 @@ package main
 
 /*
 	build-images is used for building Skia Infrastructure Docker images using
-	Bazel. It is intended to run inside of Louhi as part of a CD pipeline.
+	Bazel or repository Docker build scripts. It is intended to run inside of
+	Louhi as part of a CD pipeline.
 
 	It also enforces automated freeze procedures: it checks for the existence
 	of a specified freeze file (--freeze-file) in the locally checked-out
@@ -29,6 +30,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/urfave/cli/v2"
+	"golang.org/x/oauth2"
 
 	"go.skia.org/infra/cd/go/cd"
 	"go.skia.org/infra/go/docker"
@@ -41,37 +43,70 @@ import (
 	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/task_driver/go/lib/git_steps"
 	"go.skia.org/infra/task_driver/go/td"
-	"golang.org/x/oauth2"
 )
 
-func main() {
+func newApp() *cli.App {
 	const (
-		flagBackupReviewer     = "backup-reviewer"
-		flagCommit             = "commit"
-		flagCommitBodyFile     = "commit-body-file"
-		flagCommitSubject      = "commit-subject"
-		flagDedupTopic         = "dedup-topic"
-		flagEmail              = "email"
-		flagExtraBazelArg      = "extra-bazel-arg"
-		flagFreezeFile         = "freeze-file"
-		flagLouhiExecutionID   = "louhi-execution-id"
-		flagLouhiPubSubProject = "louhi-pubsub-project"
-		flagRepo               = "repo"
-		flagReviewer           = "reviewer"
-		flagSourceRepo         = "source-repo"
-		flagSourceCommit       = "source-commit"
-		flagTarget             = "target"
-		flagUser               = "user"
-		flagWorkspace          = "workspace"
+		flagAppName             = "app-name"
+		flagBackupReviewer      = "backup-reviewer"
+		flagBuildDir            = "build-dir"
+		flagBuildScript         = "build-script"
+		flagCommit              = "commit"
+		flagCommitBodyFile      = "commit-body-file"
+		flagCommitSubject       = "commit-subject"
+		flagDedupTopic          = "dedup-topic"
+		flagEmail               = "email"
+		flagExtraBazelArg       = "extra-bazel-arg"
+		flagFreezeFile          = "freeze-file"
+		flagImagePath           = "image-path"
+		flagLouhiExecutionID    = "louhi-execution-id"
+		flagLouhiPubSubProject  = "louhi-pubsub-project"
+		flagRepo                = "repo"
+		flagRetryMaxElapsedTime = "retry-max-elapsed-time"
+		flagReviewer            = "reviewer"
+		flagSourceRepo          = "source-repo"
+		flagSourceCommit        = "source-commit"
+		flagTarget              = "target"
+		flagUser                = "user"
+		flagWorkspace           = "workspace"
 	)
-	app := &cli.App{
+	return &cli.App{
 		Name:        "build-images",
-		Description: `build-images is used for building Skia Infrastructure Docker images using Bazel. It is intended to run inside of Louhi as part of a CD pipeline.`,
+		Description: `build-images is used for building Skia Infrastructure Docker images using Bazel or repository Docker build scripts. It is intended to run inside of Louhi as part of a CD pipeline.`,
+		Flags: []cli.Flag{
+			&cli.DurationFlag{
+				Name:  flagRetryMaxElapsedTime,
+				Value: 15 * time.Minute,
+				Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
+			},
+		},
+		Before: func(ctx *cli.Context) error {
+			maxElapsedTime := ctx.Duration(flagRetryMaxElapsedTime)
+			if maxElapsedTime < 0 {
+				return skerr.Fmt("--%s must be non-negative, got %s", flagRetryMaxElapsedTime, maxElapsedTime)
+			}
+			// Wrap ctx before exec.WithRetryContext so backoff.Permanent is evaluated
+			// inside the retry loop rather than outside it.
+			ctx.Context = withPermanentNoNewChanges(ctx.Context)
+
+			// Enable retries with backoff for all commands.
+			ctx.Context = exec.WithRetryContext(ctx.Context, &backoff.ExponentialBackOff{
+				InitialInterval:     5 * time.Second,
+				RandomizationFactor: 0.5,
+				Multiplier:          2,
+				MaxInterval:         time.Minute,
+				MaxElapsedTime:      maxElapsedTime,
+				Stop:                backoff.Stop,
+				Clock:               backoff.SystemClock,
+			})
+			return nil
+		},
 		Commands: []*cli.Command{
 			{
-				Name:        "build",
-				Description: "Build Docker images.",
-				Usage:       "build-images <options>",
+				Name:        "build-bazel",
+				Aliases:     []string{"build"},
+				Description: "Build Docker images using Bazel.",
+				Usage:       "build-images build-bazel <options>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:     flagCommit,
@@ -127,6 +162,66 @@ func main() {
 				},
 				Action: func(ctx *cli.Context) error {
 					return buildBazel(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.StringSlice(flagTarget), ctx.StringSlice(flagExtraBazelArg), ctx.String(flagFreezeFile))
+				},
+			},
+			{
+				Name:        "build-docker",
+				Description: "Build a Docker image using a repository build script.",
+				Usage:       "build-images build-docker <options>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:     flagAppName,
+						Usage:    "Local Docker image name produced by the build script.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagBuildDir,
+						Usage:    "Directory inside the repository containing the build script.",
+						Required: false,
+					},
+					&cli.StringFlag{
+						Name:     flagBuildScript,
+						Usage:    "Build script to execute within --build-dir.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagCommit,
+						Usage:    "Commit at which to build the image.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagFreezeFile,
+						Usage:    "File path in the repository to check. If it exists at the commit, image building is skipped.",
+						Required: false,
+					},
+					&cli.StringFlag{
+						Name:     flagImagePath,
+						Usage:    "Destination image path, e.g. \"gcr.io/skia-public/jsfiddle-final\".",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagRepo,
+						Usage:    "URL of the repo containing the build script.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagWorkspace,
+						Usage:    "Path to Louhi workspace.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagUser,
+						Usage:    "User name to attribute the build.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagEmail,
+						Usage:    "Email address to attribute the build.",
+						Required: true,
+					},
+				},
+				Action: func(ctx *cli.Context) error {
+					return buildDocker(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.String(flagBuildDir), ctx.String(flagBuildScript), ctx.String(flagAppName), ctx.String(flagImagePath), ctx.String(flagFreezeFile))
 				},
 			},
 			{
@@ -260,12 +355,8 @@ func main() {
 					if err != nil {
 						return td.FailStep(ctx.Context, err)
 					}
-					// Initialize git authentication.
-					ts, err := git_steps.Init(ctx.Context, true)
+					ts, err := initGitAuth(ctx.Context, ctx.String(flagEmail))
 					if err != nil {
-						return td.FailStep(ctx.Context, err)
-					}
-					if _, err := gitauth.New(ctx.Context, ts, "/tmp/.gitcookies", true, ctx.String(flagEmail)); err != nil {
 						return td.FailStep(ctx.Context, err)
 					}
 					dedup, err := newCLDedupOptions(ctx.Context, cwd, ts, dedupTopic)
@@ -276,9 +367,11 @@ func main() {
 				},
 			},
 		},
-		Usage: "build-images <subcommand>",
+		Usage: "build-images [global options] <subcommand>",
 	}
+}
 
+func main() {
 	// We're using the task driver framework because it provides logging and
 	// helpful insight into what's occurring as the program runs.
 	fakeProjectId := ""
@@ -289,25 +382,21 @@ func main() {
 	ctx := td.StartRun(&fakeProjectId, &fakeTaskId, &fakeTaskName, &output, &local)
 	defer td.EndRun(ctx)
 
-	// Wrap ctx before exec.WithRetryContext so backoff.Permanent is evaluated
-	// inside the retry loop rather than outside it.
-	ctx = withPermanentNoNewChanges(ctx)
-
-	// Enable retries with backoff for all commands.
-	ctx = exec.WithRetryContext(ctx, &backoff.ExponentialBackOff{
-		InitialInterval:     5 * time.Second,
-		RandomizationFactor: 0.5,
-		Multiplier:          2,
-		MaxInterval:         time.Minute,
-		MaxElapsedTime:      15 * time.Minute,
-		Stop:                backoff.Stop,
-		Clock:               backoff.SystemClock,
-	})
-
 	// Run the app.
-	if err := app.RunContext(ctx, os.Args); err != nil {
+	if err := newApp().RunContext(ctx, os.Args); err != nil {
 		td.Fatal(ctx, err)
 	}
+}
+
+func initGitAuth(ctx context.Context, email string) (oauth2.TokenSource, error) {
+	ts, err := git_steps.Init(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gitauth.New(ctx, ts, "/tmp/.gitcookies", true, email); err != nil {
+		return nil, err
+	}
+	return ts, nil
 }
 
 const (

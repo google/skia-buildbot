@@ -370,12 +370,6 @@ func TestBuild_SingleTargetMultipleTimes_Deduplicated(t *testing.T) {
 	require.Empty(t, res.Exceptions)
 }
 
-func assertFileDoesNotExist(t *testing.T, f string) {
-	_, err := os.Stat(f)
-	require.Error(t, err)
-	assert.True(t, os.IsNotExist(err))
-}
-
 func testBuildFreezeFile(t *testing.T, freezeFile string, onCheckout func(dir string) error, expectErr bool, extraCommands [][]string, expectedJSON string) {
 	t.Helper()
 	res := td.RunTestSteps(t, false, func(ctx context.Context) error {

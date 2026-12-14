@@ -8,12 +8,15 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v2"
 	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/exec/testutils"
 	"go.skia.org/infra/go/git/git_common"
@@ -132,6 +135,83 @@ func commandCollectorWithStubbedGit(ctx context.Context, extraMatchers ...comman
 		return nil
 	})
 	return &mock, ctx
+}
+
+func assertFileDoesNotExist(t *testing.T, f string) {
+	t.Helper()
+	_, err := os.Stat(f)
+	require.Error(t, err)
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestApp_RetryMaxElapsedTimeFlag(t *testing.T) {
+	t.Run("default value and context propagation", func(t *testing.T) {
+		app := newApp()
+		var gotDuration time.Duration
+		var actionRunFn func(context.Context, *exec.Command) error
+		app.Commands = append(app.Commands, &cli.Command{
+			Name: "probe",
+			Action: func(c *cli.Context) error {
+				gotDuration = c.Duration("retry-max-elapsed-time")
+				actionRunFn = exec.GetRunFn(c.Context)
+				return nil
+			},
+		})
+		baseCtx := exec.NewContext(context.Background(), func(context.Context, *exec.Command) error { return nil })
+		baseRunFn := exec.GetRunFn(baseCtx)
+		require.NoError(t, app.RunContext(baseCtx, []string{"build-images", "probe"}))
+		assert.Equal(t, 15*time.Minute, gotDuration)
+		require.NotNil(t, actionRunFn)
+		assert.NotEqual(t, reflect.ValueOf(baseRunFn).Pointer(), reflect.ValueOf(actionRunFn).Pointer())
+	})
+
+	t.Run("custom duration limits retries", func(t *testing.T) {
+		app := newApp()
+		attempts := 0
+		var gotDuration time.Duration
+		app.Commands = append(app.Commands, &cli.Command{
+			Name: "probe",
+			Action: func(c *cli.Context) error {
+				gotDuration = c.Duration("retry-max-elapsed-time")
+				return exec.Run(c.Context, &exec.Command{Name: "fail"})
+			},
+		})
+		baseCtx := exec.NewContext(context.Background(), func(context.Context, *exec.Command) error {
+			attempts++
+			time.Sleep(time.Millisecond)
+			return errors.New("boom")
+		})
+		err := app.RunContext(baseCtx, []string{"build-images", "--retry-max-elapsed-time=1ns", "probe"})
+		require.Error(t, err)
+		assert.Equal(t, time.Nanosecond, gotDuration)
+		assert.Equal(t, 1, attempts)
+	})
+
+	t.Run("negative duration rejected", func(t *testing.T) {
+		app := newApp()
+		ran := false
+		app.Commands = append(app.Commands, &cli.Command{
+			Name: "probe",
+			Action: func(c *cli.Context) error {
+				ran = true
+				return nil
+			},
+		})
+		err := app.RunContext(context.Background(), []string{"build-images", "--retry-max-elapsed-time=-1s", "probe"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--retry-max-elapsed-time")
+		assert.False(t, ran)
+	})
+}
+
+func TestApp_BuildBazelAlias(t *testing.T) {
+	app := newApp()
+	primary := app.Command("build-bazel")
+	require.NotNil(t, primary)
+	assert.Equal(t, "build-bazel", primary.Name)
+	alias := app.Command("build")
+	require.NotNil(t, alias)
+	assert.Same(t, primary, alias)
 }
 
 func TestNewCLDedupOptions(t *testing.T) {

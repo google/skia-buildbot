@@ -5,6 +5,8 @@ go_library(
     name = "build-images_lib",
     srcs = [
         "build_bazel.go",
+        "build_docker.go",
+        "helpers.go",
         "main.go",
         "update-refs.go",
     ],
@@ -43,6 +45,7 @@ go_test(
     name = "build-images_test",
     srcs = [
         "build_bazel_test.go",
+        "build_docker_test.go",
         "main_test.go",
         "update-refs_test.go",
     ],
@@ -61,6 +64,7 @@ go_test(
         "@com_github_cenkalti_backoff_v4//:backoff",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@com_github_urfave_cli_v2//:cli",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
