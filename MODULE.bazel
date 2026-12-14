@@ -789,13 +789,13 @@ cipd.download_http(
     name = "bazel_build_all",
     cipd_package = "skia/tools/bazel_build_all/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "2c5d69681fee9cd446b77ce8922d590954589089137d225a1e6f9c3c82e8283d",
-        "linux-arm64": "e570fba6999cebcf555bffe5ba9f261242e60dce79ffcedd717554896a87a8df",
-        "mac-amd64": "51ffcc23ebfae67af98b2c33e845e89e4ad23e69072917b4d59e399e688ed971",
-        "mac-arm64": "e5213601d1b941b972a28b7deee6f377d81f1a766260492c2379719a1647d520",
-        "windows-amd64": "1b431e41e387c68810f355f7a7846576b1c60e7c4917e165c5f96072a8b967b1",
+        "linux-amd64": "43db1fb0fbb6763f8795838c5bafccbb924e7cbd383ae76de54d182f9e49ef01",
+        "linux-arm64": "da1dc03139a2da222d54fccc0406783c1ce2e3ebba7c469bdb2928d643181d73",
+        "mac-amd64": "97b005b73cd0a94a6cea86d00ec0bf6a0810177e44bcef1ffcb6cc386d1834d9",
+        "mac-arm64": "48d7050ef5d471b4fcc2c459587469401f250441104d721f75cef69a764e56f0",
+        "windows-amd64": "26f14692b8fc97c37f28853a21786ccd3f0ab66ae7c7c942935266050c191203",
     },
-    tag = "git_revision:10178800b83908e89c3a25f4f4f6531343150fde",
+    tag = "git_revision:a5b30e1b83fcb4b4b58c7fb8e2f110ebc81af0a9",
 )
 use_repo(cipd, "bazel_build_all_linux-amd64")
 
