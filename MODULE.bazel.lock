@@ -2280,7 +2280,7 @@
     "@@rules_oci+//oci:extensions.bzl%oci": {
       "general": {
         "bzlTransitiveDigest": "48mBsGmRAc9avLzUVYibjYzgMDj5MPLQjRGJUm1fvjA=",
-        "usagesDigest": "VrL1V1m8XcoCu4mDBzgMIQMs+13k9IKtRhJvP7tBnt4=",
+        "usagesDigest": "lNyQFagBNo78IgK5Fy6VGRGNYh54iDCCz9GfP5G/grg=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -2591,7 +2591,7 @@
               "scheme": "https",
               "registry": "index.docker.io",
               "repository": "temporalio/server",
-              "identifier": "sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670",
+              "identifier": "sha256:58396de462cc6bba5fc9590412ca1a1e7a112f2a1ae048b1db93b0ca5d8aa3a3",
               "platform": "linux/amd64",
               "target_name": "temporal-server_linux_amd64",
               "bazel_tags": []
@@ -2605,7 +2605,7 @@
               "scheme": "https",
               "registry": "index.docker.io",
               "repository": "temporalio/server",
-              "identifier": "sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670",
+              "identifier": "sha256:58396de462cc6bba5fc9590412ca1a1e7a112f2a1ae048b1db93b0ca5d8aa3a3",
               "platforms": {
                 "@@platforms//cpu:x86_64": "@temporal-server_linux_amd64"
               },
@@ -2620,7 +2620,7 @@
               "scheme": "https",
               "registry": "index.docker.io",
               "repository": "temporalio/admin-tools",
-              "identifier": "sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754",
+              "identifier": "sha256:3543f8b37ea077e2a220e56644ddb87024ad1b4311d217de57faed0b49ef40d5",
               "platform": "linux/amd64",
               "target_name": "temporal-admin-tools_linux_amd64",
               "bazel_tags": []
@@ -2634,7 +2634,7 @@
               "scheme": "https",
               "registry": "index.docker.io",
               "repository": "temporalio/admin-tools",
-              "identifier": "sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754",
+              "identifier": "sha256:3543f8b37ea077e2a220e56644ddb87024ad1b4311d217de57faed0b49ef40d5",
               "platforms": {
                 "@@platforms//cpu:x86_64": "@temporal-admin-tools_linux_amd64"
               },
@@ -2649,7 +2649,7 @@
               "scheme": "https",
               "registry": "index.docker.io",
               "repository": "temporalio/ui",
-              "identifier": "sha256:ac3c13eddb4547d830991bb5eee93a5d97140134522b7297fdb2be1fe25ef925",
+              "identifier": "sha256:f062bec6eee6cda24a485ebeb36ae89f0927370f92b4c9df84b3c15be9fc338e",
               "platform": "linux/amd64",
               "target_name": "temporal-ui_linux_amd64",
               "bazel_tags": []
@@ -2663,7 +2663,7 @@
               "scheme": "https",
               "registry": "index.docker.io",
               "repository": "temporalio/ui",
-              "identifier": "sha256:ac3c13eddb4547d830991bb5eee93a5d97140134522b7297fdb2be1fe25ef925",
+              "identifier": "sha256:f062bec6eee6cda24a485ebeb36ae89f0927370f92b4c9df84b3c15be9fc338e",
               "platforms": {
                 "@@platforms//cpu:x86_64": "@temporal-ui_linux_amd64"
               },
