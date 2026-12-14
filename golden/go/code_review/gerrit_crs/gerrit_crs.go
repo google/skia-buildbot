@@ -124,14 +124,15 @@ func (c *CRSImpl) CommentOn(ctx context.Context, clID, message string) error {
 	sklog.Infof("Commenting on Gerrit CL %s with message %q", clID, message)
 	cl, err := c.getGerritCL(ctx, clID)
 	if err != nil {
-		if err == gerrit.ErrNotFound || strings.Contains(err.Error(), "404 Not Found") {
+		// getGerritCL already turns gerrit.ErrNotFound into code_review.ErrNotFound.
+		if errors.Is(err, code_review.ErrNotFound) || strings.Contains(err.Error(), "404 Not Found") {
 			return code_review.ErrNotFound
 		}
 		return skerr.Wrap(err)
 	}
 	err = c.gClient.AddComment(ctx, cl, message)
 	if err != nil {
-		if err == gerrit.ErrNotFound || strings.Contains(err.Error(), "404 Not Found") {
+		if errors.Is(err, gerrit.ErrNotFound) || strings.Contains(err.Error(), "404 Not Found") {
 			return code_review.ErrNotFound
 		}
 		return skerr.Wrap(err)
@@ -154,7 +155,7 @@ func (c *CRSImpl) getGerritCL(ctx context.Context, clID string) (*gerrit.ChangeI
 		return nil, skerr.Wrap(err)
 	}
 	cl, err := c.gClient.GetIssueProperties(ctx, i)
-	if err == gerrit.ErrNotFound {
+	if errors.Is(err, gerrit.ErrNotFound) {
 		return nil, code_review.ErrNotFound
 	}
 	if err != nil {

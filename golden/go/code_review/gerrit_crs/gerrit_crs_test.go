@@ -83,6 +83,21 @@ func TestGetChangelistDoesNotExist(t *testing.T) {
 	require.Equal(t, code_review.ErrNotFound, err)
 }
 
+func TestGetChangelist_WrappedNotFoundError_ReturnsNotFound(t *testing.T) {
+
+	mgi := &mocks.GerritInterface{}
+	defer mgi.AssertExpectations(t)
+
+	const id = "235460"
+	mgi.On("GetIssueProperties", testutils.AnyContext, int64(235460)).Return(nil, skerr.Wrapf(gerrit.ErrNotFound, "some context"))
+
+	c := New(mgi)
+
+	_, err := c.GetChangelist(context.Background(), id)
+	require.Error(t, err)
+	require.Equal(t, code_review.ErrNotFound, err)
+}
+
 func TestGetChangelistInvalidID(t *testing.T) {
 
 	mgi := &mocks.GerritInterface{}
@@ -307,6 +322,21 @@ func TestCommentOnChangelist_CLNotFound_ReturnsError(t *testing.T) {
 	// This error is based on a real error, which might not be gerrit.ErrNotFound for reasons
 	// that are unclear.
 	mgi.On("GetIssueProperties", testutils.AnyContext, int64(235460)).Return(nil, errors.New("Got status 404 Not Found (404);"))
+
+	c := New(mgi)
+
+	err := c.CommentOn(context.Background(), id, "blurb")
+	require.Error(t, err)
+	assert.Equal(t, code_review.ErrNotFound, err)
+}
+
+func TestCommentOnChangelist_GerritReturnsErrNotFound_ReturnsNotFound(t *testing.T) {
+
+	mgi := &mocks.GerritInterface{}
+	defer mgi.AssertExpectations(t)
+
+	const id = "235460"
+	mgi.On("GetIssueProperties", testutils.AnyContext, int64(235460)).Return(nil, gerrit.ErrNotFound)
 
 	c := New(mgi)
 

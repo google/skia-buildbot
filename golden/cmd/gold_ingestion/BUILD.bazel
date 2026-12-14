@@ -26,6 +26,7 @@ go_library(
         "@com_google_cloud_go_pubsub//:pubsub",
         "@com_google_cloud_go_storage//:storage",
         "@io_opencensus_go//trace",
+        "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
     ],
 )
@@ -42,9 +43,12 @@ go_test(
     data = ["//golden/k8s-instances:ingestion_configs"],
     embed = [":gold_ingestion_lib"],
     deps = [
+        "//go/gerrit",
         "//go/metrics2",
         "//go/now",
         "//go/testutils",
+        "//golden/go/code_review",
+        "//golden/go/code_review/gerrit_crs",
         "//golden/go/config",
         "//golden/go/config/validation",
         "//golden/go/ingestion",
@@ -52,5 +56,6 @@ go_test(
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//mock",
         "@com_github_stretchr_testify//require",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

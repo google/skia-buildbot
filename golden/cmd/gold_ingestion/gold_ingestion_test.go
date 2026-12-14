@@ -8,6 +8,8 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -16,10 +18,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
 
+	"go.skia.org/infra/go/gerrit"
 	"go.skia.org/infra/go/metrics2"
 	"go.skia.org/infra/go/testutils"
 
+	"go.skia.org/infra/golden/go/code_review"
+	"go.skia.org/infra/golden/go/code_review/gerrit_crs"
 	"go.skia.org/infra/golden/go/config"
 	"go.skia.org/infra/golden/go/config/validation"
 	"go.skia.org/infra/golden/go/ingestion"
@@ -237,6 +243,23 @@ func TestLoadExistingConfigs_Valid(t *testing.T) {
 	err := validation.ValidateServiceConfigs("ingestion", validation.PrimaryInstances, &cfg)
 	require.NoError(t, err)
 	assert.NotZero(t, cfg, "Config object should not be nil.")
+}
+
+func TestNewGerritHTTPClient_GerritReturns404_GetChangelistReturnsNotFound(t *testing.T) {
+	// A fake Gerrit server that does not know about any CL.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Not found: 1234", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake-token"})
+	gc, err := gerrit.NewGerrit(srv.URL, newGerritHTTPClient(ts))
+	require.NoError(t, err)
+
+	_, err = gerrit_crs.New(gc).GetChangelist(context.Background(), "1234")
+	// Tryjob ingestion relies on this to remember CLs that don't exist (b/581513488). This fails if
+	// the HTTP client turns non-2xx responses into generic errors (e.g. httputils.With2xxOnly).
+	assert.ErrorIs(t, err, code_review.ErrNotFound)
 }
 
 // nopLiveness is a no-op metrics2.Liveness implementation to fake out during tests.

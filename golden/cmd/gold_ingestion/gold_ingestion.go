@@ -20,6 +20,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/jackc/pgx/v4/pgxpool"
 	"go.opencensus.io/trace"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
 	"go.skia.org/infra/go/auth"
@@ -146,6 +147,7 @@ func main() {
 		sklog.Fatalf("Failed to auth: %s", err)
 	}
 	client := httputils.DefaultClientConfig().WithTokenSource(tokenSrc).With2xxOnly().WithDialTimeout(time.Second * 10).Client()
+	gerritHTTPClient := newGerritHTTPClient(tokenSrc)
 
 	if isc.SQLDatabaseName == "" {
 		sklog.Fatalf("Must have SQL database config")
@@ -181,7 +183,7 @@ func main() {
 	sourcesToScan := []ingestion.FileSearcher{src}
 
 	var secondaryBranchLiveness metrics2.Liveness
-	tryjobProcessor, src, err := getSecondaryBranchIngester(ctx, isc.SecondaryBranchConfig, gcsClient, client, sqlDB, isc.SQLDatabaseType)
+	tryjobProcessor, src, err := getSecondaryBranchIngester(ctx, isc.SecondaryBranchConfig, gcsClient, client, gerritHTTPClient, sqlDB, isc.SQLDatabaseType)
 	if err != nil {
 		sklog.Fatalf("Setting up secondary branch ingestion: %s", err)
 	}
@@ -242,7 +244,15 @@ func getPrimaryBranchIngester(ctx context.Context, conf ingesterConfig, gcsClien
 	return primaryBranchProcessor, src, nil
 }
 
-func getSecondaryBranchIngester(ctx context.Context, conf *ingesterConfig, gcsClient *storage.Client, hClient *http.Client, db *pgxpool.Pool, dbType config.DatabaseType) (ingestion.Processor, ingestion.FileSearcher, error) {
+// newGerritHTTPClient returns the authenticated HTTP client used to talk to Gerrit. Unlike the
+// client used for other services, it does not turn non-2xx responses into errors: the Gerrit
+// client library inspects status codes itself (e.g. it turns a 404 into gerrit.ErrNotFound), which
+// lets ingestion tell CLs that don't exist apart from other failures. See b/581513488.
+func newGerritHTTPClient(ts oauth2.TokenSource) *http.Client {
+	return httputils.DefaultClientConfig().WithTokenSource(ts).WithDialTimeout(time.Second * 10).Client()
+}
+
+func getSecondaryBranchIngester(ctx context.Context, conf *ingesterConfig, gcsClient *storage.Client, hClient, gerritHTTPClient *http.Client, db *pgxpool.Pool, dbType config.DatabaseType) (ingestion.Processor, ingestion.FileSearcher, error) {
 	if conf == nil { // not configured for secondary branch (e.g. tryjob) ingestion.
 		return nil, nil, nil
 	}
@@ -257,7 +267,7 @@ func getSecondaryBranchIngester(ctx context.Context, conf *ingesterConfig, gcsCl
 	var sbProcessor ingestion.Processor
 	var err error
 	if conf.Type == ingestion_processors.SQLSecondaryBranch {
-		sbProcessor, err = ingestion_processors.TryjobSQL(ctx, src, conf.ExtraParams, hClient, db, dbType)
+		sbProcessor, err = ingestion_processors.TryjobSQL(ctx, src, conf.ExtraParams, hClient, gerritHTTPClient, db, dbType)
 		if err != nil {
 			return nil, nil, skerr.Wrap(err)
 		}

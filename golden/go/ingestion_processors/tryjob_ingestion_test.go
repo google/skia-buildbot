@@ -46,7 +46,7 @@ func TestTryjobSQL_SingleCRSAndCIS_Success(t *testing.T) {
 		continuousIntegrationSystemsParam: "buildbucket",
 	}
 	ctx := gerrit_crs.TestContext(context.Background())
-	p, err := TryjobSQL(ctx, nil, configParams, httputils.NewTimeoutClient(), nil, config.CockroachDB)
+	p, err := TryjobSQL(ctx, nil, configParams, httputils.NewTimeoutClient(), httputils.NewTimeoutClient(), nil, config.CockroachDB)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 
@@ -69,7 +69,7 @@ func TestTryjobSQL_SingleCRSDoubleCIS_Success(t *testing.T) {
 	}
 
 	ctx := gerrit_crs.TestContext(context.Background())
-	p, err := TryjobSQL(ctx, nil, configParams, httputils.NewTimeoutClient(), nil, config.CockroachDB)
+	p, err := TryjobSQL(ctx, nil, configParams, httputils.NewTimeoutClient(), httputils.NewTimeoutClient(), nil, config.CockroachDB)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 
@@ -93,7 +93,7 @@ func TestTryjobSQL_LookupCRS_Success(t *testing.T) {
 	}
 
 	ctx := gerrit_crs.TestContext(context.Background())
-	p, err := TryjobSQL(ctx, nil, configParams, httputils.NewTimeoutClient(), nil, config.CockroachDB)
+	p, err := TryjobSQL(ctx, nil, configParams, httputils.NewTimeoutClient(), httputils.NewTimeoutClient(), nil, config.CockroachDB)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 

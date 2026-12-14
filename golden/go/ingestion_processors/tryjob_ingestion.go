@@ -87,7 +87,11 @@ type goldTryjobProcessor struct {
 // TryjobSQL returns an ingestion.Processor which is modular and can support
 // different CodeReviewSystems (e.g. "Gerrit", "GitHub") and different ContinuousIntegrationSystems
 // (e.g. "BuildBucket", "CirrusCI"). This particular implementation stores the data in SQL.
-func TryjobSQL(ctx context.Context, src ingestion.Source, configParams map[string]string, client *http.Client, db *pgxpool.Pool, dbType config.DatabaseType) (ingestion.Processor, error) {
+// The client is used to talk to the ContinuousIntegrationSystems and the LookupSystem, while
+// gerritHTTPClient is used to talk to Gerrit. gerritHTTPClient must not turn non-2xx responses into
+// errors (i.e. no httputils.With2xxOnly), because the Gerrit client relies on status codes to tell
+// CLs that don't exist apart from other failures (b/581513488).
+func TryjobSQL(ctx context.Context, src ingestion.Source, configParams map[string]string, client, gerritHTTPClient *http.Client, db *pgxpool.Pool, dbType config.DatabaseType) (ingestion.Processor, error) {
 	cisNames := strings.Split(configParams[continuousIntegrationSystemsParam], ",")
 	if len(cisNames) == 0 {
 		return nil, skerr.Fmt("missing CI system (e.g. 'buildbucket')")
@@ -108,7 +112,7 @@ func TryjobSQL(ctx context.Context, src ingestion.Source, configParams map[strin
 
 	var reviewSystems []clstore.ReviewSystem
 	for _, crsName := range crsNames {
-		crsClient, err := codeReviewSystemFactory(ctx, crsName, configParams, client)
+		crsClient, err := codeReviewSystemFactory(ctx, crsName, configParams, gerritHTTPClient)
 		if err != nil {
 			return nil, skerr.Wrapf(err, "could not create client for CRS %q", crsName)
 		}
@@ -164,13 +168,13 @@ func (g *goldTryjobProcessor) HandlesFile(name string) bool {
 	return g.source.HandlesFile(name)
 }
 
-func codeReviewSystemFactory(ctx context.Context, crsName string, configParams map[string]string, client *http.Client) (code_review.Client, error) {
+func codeReviewSystemFactory(ctx context.Context, crsName string, configParams map[string]string, gerritHTTPClient *http.Client) (code_review.Client, error) {
 	if crsName == gerritCRS {
 		gerritURL := configParams[gerritURLParam]
 		if strings.TrimSpace(gerritURL) == "" {
 			return nil, skerr.Fmt("missing URL for the Gerrit code review system")
 		}
-		gerritClient, err := gerrit.NewGerrit(gerritURL, client)
+		gerritClient, err := gerrit.NewGerrit(gerritURL, gerritHTTPClient)
 		if err != nil {
 			return nil, skerr.Wrapf(err, "creating gerrit client for %s", gerritURL)
 		}
