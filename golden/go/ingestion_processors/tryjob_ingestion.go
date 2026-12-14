@@ -8,6 +8,7 @@ package ingestion_processors
 import (
 	"context"
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"go.skia.org/infra/go/buildbucket"
 	"go.skia.org/infra/go/gerrit"
 	"go.skia.org/infra/go/httputils"
+	"go.skia.org/infra/go/metrics2"
 	"go.skia.org/infra/go/now"
 	"go.skia.org/infra/go/paramtools"
 	"go.skia.org/infra/go/skerr"
@@ -67,6 +69,16 @@ const (
 	cirrusCIS              = "cirrus"
 
 	clCacheSize = 1000
+
+	// clNotFoundCacheSize is the maximum number of CLs that the code review system recently
+	// couldn't find that we remember (see goldTryjobProcessor.clNotFoundCache).
+	clNotFoundCacheSize = 10_000
+	// clNotFoundTTL is how long we trust the code review system's answer that a CL doesn't exist.
+	// After that, the next file for that CL looks it up again (e.g. in case it became visible).
+	clNotFoundTTL = time.Minute
+	// clNotFoundCacheHitsMetric counts files whose CL we didn't look up because the code review
+	// system recently reported it as not found.
+	clNotFoundCacheHitsMetric = "gold_ingestion_cl_not_found_cache_hits"
 )
 
 // goldTryjobProcessor implements the ingestion.Processor interface to ingest tryjob results.
@@ -82,6 +94,14 @@ type goldTryjobProcessor struct {
 	optionGroupingCache *lru.Cache
 	paramsCache         *lru.Cache
 	traceCache          *lru.Cache
+
+	// clNotFoundCache maps qualified CL IDs (e.g. "gerrit_1234") that the code review system
+	// recently reported as not found to the time until which we trust that answer. Without it, a
+	// client that uploads many files for a CL that doesn't exist (e.g. a builder that labels
+	// internal CLs as public ones) causes one rate-limited lookup per file, which can stall
+	// ingestion for everybody (b/580008805). With it, lookups grow with the number of such CLs
+	// rather than with the number of files.
+	clNotFoundCache *lru.Cache
 }
 
 // TryjobSQL returns an ingestion.Processor which is modular and can support
@@ -147,6 +167,10 @@ func TryjobSQL(ctx context.Context, src ingestion.Source, configParams map[strin
 	if err != nil {
 		panic(err) // should only throw error on invalid size
 	}
+	clNotFoundCache, err := lru.New(clNotFoundCacheSize)
+	if err != nil {
+		panic(err) // should only throw error on invalid size
+	}
 
 	return &goldTryjobProcessor{
 		cisClients:    cisClients,
@@ -160,6 +184,7 @@ func TryjobSQL(ctx context.Context, src ingestion.Source, configParams map[strin
 		optionGroupingCache: ogCache,
 		paramsCache:         paramsCache,
 		traceCache:          tCache,
+		clNotFoundCache:     clNotFoundCache,
 	}, nil
 }
 
@@ -305,8 +330,17 @@ WHERE changelist_id = $1 AND system = $2`, qualifiedCLID, system.ID)
 		return "", "", ingestion.ErrRetryable
 	}
 	if count == 0 {
+		// Don't ask the code review system about a CL that it recently couldn't find. Otherwise,
+		// every file for such a CL waits on a rate-limited lookup, which can stall ingestion.
+		if g.isCLRecentlyNotFound(ctx, qualifiedCLID) {
+			metrics2.GetCounter(clNotFoundCacheHitsMetric).Inc(1)
+			return "", "", skerr.Wrapf(code_review.ErrNotFound, "CL %s was recently not found in %s; not looking it up again yet", clID, system.ID)
+		}
 		// Look it up and store it if it exists.
 		if err := g.lookupAndCreateCL(ctx, system.Client, clID, system.ID); err != nil {
+			if errors.Is(err, code_review.ErrNotFound) {
+				g.rememberCLNotFound(ctx, qualifiedCLID)
+			}
 			return "", "", skerr.Wrapf(err, "problem initializing CL %s", clID)
 		}
 	}
@@ -421,6 +455,32 @@ ON CONFLICT (changelist_id) DO NOTHING`
 		return ingestion.ErrRetryable
 	}
 	return nil
+}
+
+// isCLRecentlyNotFound returns true if the code review system reported the given qualified CL ID
+// as not found less than clNotFoundTTL ago.
+func (g *goldTryjobProcessor) isCLRecentlyNotFound(ctx context.Context, qualifiedCLID string) bool {
+	if g.clNotFoundCache == nil {
+		return false
+	}
+	val, ok := g.clNotFoundCache.Get(qualifiedCLID)
+	if !ok {
+		return false
+	}
+	if expiry, ok := val.(time.Time); ok && now.Now(ctx).Before(expiry) {
+		return true
+	}
+	g.clNotFoundCache.Remove(qualifiedCLID)
+	return false
+}
+
+// rememberCLNotFound records that the code review system reported the given qualified CL ID as not
+// found, so that we don't look it up again for clNotFoundTTL.
+func (g *goldTryjobProcessor) rememberCLNotFound(ctx context.Context, qualifiedCLID string) {
+	if g.clNotFoundCache == nil {
+		return
+	}
+	g.clNotFoundCache.Add(qualifiedCLID, now.Now(ctx).Add(clNotFoundTTL))
 }
 
 // lookupAndCreatePS finds the patchset with the given id or order belonging to the provided CL.

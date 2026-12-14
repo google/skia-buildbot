@@ -7,6 +7,7 @@ package ingestion_processors
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.skia.org/infra/go/httputils"
+	"go.skia.org/infra/go/now"
 	"go.skia.org/infra/go/paramtools"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/testutils"
@@ -2004,6 +2006,189 @@ func TestTryjobSQL_Process_UnknownCL_ReturnsNonretriableError(t *testing.T) {
 	assert.Empty(t, sqltest.GetAllRows(ctx, t, db, "Changelists", &schema.ChangelistRow{}))
 }
 
+func TestTryjobSQL_Process_UnknownCL_LooksUpCLOncePerTTL_cdb(t *testing.T) {
+
+	ctx := context.Background()
+	db := sqltest.NewCockroachDBForTestsWithProductionSchema(ctx, t)
+
+	mcrs := &mock_crs.Client{}
+	mcrs.On("GetChangelist", testutils.AnyContext, dks.ChangelistIDThatAttemptsToFixIOS).Return(code_review.Changelist{}, code_review.ErrNotFound)
+	mcis := &mock_cis.Client{}
+
+	src := fakeGCSSourceFromFile(t, "from_goldctl_recent_fields.json")
+	gtp := initCaches(goldTryjobProcessor{
+		cisClients: map[string]ci.Client{
+			buildbucketCIS: mcis,
+		},
+		reviewSystems: []clstore.ReviewSystem{
+			{
+				ID:     gerritCRS,
+				Client: mcrs,
+			},
+		},
+		db:     db,
+		source: src,
+	})
+
+	tctx := now.TimeTravelingContext(ctx, fakeIngestionTime)
+	// Many files for the same unknown CL only cause one lookup...
+	for i := 0; i < 5; i++ {
+		err := gtp.Process(tctx, dks.Tryjob01FileIPhoneRGB)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, code_review.ErrNotFound)
+		assert.NotEqual(t, ingestion.ErrRetryable, skerr.Unwrap(err))
+	}
+	mcrs.AssertNumberOfCalls(t, "GetChangelist", 1)
+
+	// ...until the "not found" answer expires.
+	tctx.SetTime(fakeIngestionTime.Add(clNotFoundTTL))
+	err := gtp.Process(tctx, dks.Tryjob01FileIPhoneRGB)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, code_review.ErrNotFound)
+	mcrs.AssertNumberOfCalls(t, "GetChangelist", 2)
+
+	assert.Empty(t, sqltest.GetAllRows(ctx, t, db, "Changelists", &schema.ChangelistRow{}))
+}
+
+func TestTryjobSQL_Process_UnknownCL_LooksUpCLOncePerTTL(t *testing.T) {
+
+	ctx := context.Background()
+	db := sqltest.NewSpannerDBForTestsWithProductionSchema(ctx, t)
+
+	mcrs := &mock_crs.Client{}
+	mcrs.On("GetChangelist", testutils.AnyContext, dks.ChangelistIDThatAttemptsToFixIOS).Return(code_review.Changelist{}, code_review.ErrNotFound)
+	mcis := &mock_cis.Client{}
+
+	src := fakeGCSSourceFromFile(t, "from_goldctl_recent_fields.json")
+	gtp := initCaches(goldTryjobProcessor{
+		cisClients: map[string]ci.Client{
+			buildbucketCIS: mcis,
+		},
+		reviewSystems: []clstore.ReviewSystem{
+			{
+				ID:     gerritCRS,
+				Client: mcrs,
+			},
+		},
+		db:     db,
+		source: src,
+	})
+
+	tctx := now.TimeTravelingContext(ctx, fakeIngestionTime)
+	// Many files for the same unknown CL only cause one lookup...
+	for i := 0; i < 5; i++ {
+		err := gtp.Process(tctx, dks.Tryjob01FileIPhoneRGB)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, code_review.ErrNotFound)
+		assert.NotEqual(t, ingestion.ErrRetryable, skerr.Unwrap(err))
+	}
+	mcrs.AssertNumberOfCalls(t, "GetChangelist", 1)
+
+	// ...until the "not found" answer expires.
+	tctx.SetTime(fakeIngestionTime.Add(clNotFoundTTL))
+	err := gtp.Process(tctx, dks.Tryjob01FileIPhoneRGB)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, code_review.ErrNotFound)
+	mcrs.AssertNumberOfCalls(t, "GetChangelist", 2)
+
+	assert.Empty(t, sqltest.GetAllRows(ctx, t, db, "Changelists", &schema.ChangelistRow{}))
+}
+
+func TestTryjobSQL_Process_CLLookupFailsForOtherReason_DoesNotRememberFailure_cdb(t *testing.T) {
+
+	ctx := context.Background()
+	db := sqltest.NewCockroachDBForTestsWithProductionSchema(ctx, t)
+
+	mcrs := &mock_crs.Client{}
+	mcrs.On("GetChangelist", testutils.AnyContext, dks.ChangelistIDThatAttemptsToFixIOS).Return(code_review.Changelist{}, errors.New("gerrit is having a bad day"))
+	mcis := &mock_cis.Client{}
+
+	src := fakeGCSSourceFromFile(t, "from_goldctl_recent_fields.json")
+	gtp := initCaches(goldTryjobProcessor{
+		cisClients: map[string]ci.Client{
+			buildbucketCIS: mcis,
+		},
+		reviewSystems: []clstore.ReviewSystem{
+			{
+				ID:     gerritCRS,
+				Client: mcrs,
+			},
+		},
+		db:     db,
+		source: src,
+	})
+
+	ctx = overwriteNow(ctx, fakeIngestionTime)
+	for i := 0; i < 3; i++ {
+		err := gtp.Process(ctx, dks.Tryjob01FileIPhoneRGB)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "bad day")
+	}
+	// Only "not found" answers are remembered, so every file looks the CL up again.
+	mcrs.AssertNumberOfCalls(t, "GetChangelist", 3)
+}
+
+func TestTryjobSQL_Process_CLLookupFailsForOtherReason_DoesNotRememberFailure(t *testing.T) {
+
+	ctx := context.Background()
+	db := sqltest.NewSpannerDBForTestsWithProductionSchema(ctx, t)
+
+	mcrs := &mock_crs.Client{}
+	mcrs.On("GetChangelist", testutils.AnyContext, dks.ChangelistIDThatAttemptsToFixIOS).Return(code_review.Changelist{}, errors.New("gerrit is having a bad day"))
+	mcis := &mock_cis.Client{}
+
+	src := fakeGCSSourceFromFile(t, "from_goldctl_recent_fields.json")
+	gtp := initCaches(goldTryjobProcessor{
+		cisClients: map[string]ci.Client{
+			buildbucketCIS: mcis,
+		},
+		reviewSystems: []clstore.ReviewSystem{
+			{
+				ID:     gerritCRS,
+				Client: mcrs,
+			},
+		},
+		db:     db,
+		source: src,
+	})
+
+	ctx = overwriteNow(ctx, fakeIngestionTime)
+	for i := 0; i < 3; i++ {
+		err := gtp.Process(ctx, dks.Tryjob01FileIPhoneRGB)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "bad day")
+	}
+	// Only "not found" answers are remembered, so every file looks the CL up again.
+	mcrs.AssertNumberOfCalls(t, "GetChangelist", 3)
+}
+
+func TestIsCLRecentlyNotFound_RemembersEachCLUntilTTLExpires(t *testing.T) {
+	tctx := now.TimeTravelingContext(context.Background(), fakeIngestionTime)
+	gtp := initCaches(goldTryjobProcessor{})
+
+	const gerritCL = "gerrit_1234"
+	const githubCL = "github_1234" // Same CL number in a different code review system.
+	assert.False(t, gtp.isCLRecentlyNotFound(tctx, gerritCL))
+
+	gtp.rememberCLNotFound(tctx, gerritCL)
+	assert.True(t, gtp.isCLRecentlyNotFound(tctx, gerritCL))
+	assert.False(t, gtp.isCLRecentlyNotFound(tctx, githubCL))
+
+	tctx.SetTime(fakeIngestionTime.Add(clNotFoundTTL - time.Second))
+	assert.True(t, gtp.isCLRecentlyNotFound(tctx, gerritCL))
+
+	tctx.SetTime(fakeIngestionTime.Add(clNotFoundTTL))
+	assert.False(t, gtp.isCLRecentlyNotFound(tctx, gerritCL))
+}
+
+func TestIsCLRecentlyNotFound_CacheNotInitialized_NeverRemembers(t *testing.T) {
+	ctx := context.Background()
+	gtp := goldTryjobProcessor{}
+
+	gtp.rememberCLNotFound(ctx, "gerrit_1234")
+	assert.False(t, gtp.isCLRecentlyNotFound(ctx, "gerrit_1234"))
+}
+
 func TestTryjobSQL_Process_UnknownPS_ReturnsNonretriableError_cdb(t *testing.T) {
 
 	ctx := context.Background()
@@ -2957,10 +3142,15 @@ func initCaches(processor goldTryjobProcessor) goldTryjobProcessor {
 	if err != nil {
 		panic(err) // should only throw error on invalid size
 	}
+	clNotFoundCache, err := lru.New(clNotFoundCacheSize)
+	if err != nil {
+		panic(err) // should only throw error on invalid size
+	}
 	processor.optionGroupingCache = ogCache
 	processor.paramsCache = paramsCache
 	processor.traceCache = tCache
 	processor.clCache = clCache
+	processor.clNotFoundCache = clNotFoundCache
 	return processor
 }
 
