@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.skia.org/infra/autoroll/go/revision"
 	"go.skia.org/infra/go/gerrit"
@@ -20,9 +21,21 @@ import (
 	"go.skia.org/infra/go/skerr"
 )
 
+const abandonTimeout = 30 * time.Second
+
+func abandonOnFailure(ctx context.Context, g gerrit.GerritInterface, ci *gerrit.ChangeInfo, action, abandonMsg string, origErr error) error {
+	abandonCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTimeout)
+	defer cancel()
+	if err2 := g.Abandon(abandonCtx, ci, abandonMsg); err2 != nil {
+		return skerr.Wrapf(origErr, "failed to %s and failed to abandon with: %s", action, err2)
+	}
+	return skerr.Wrapf(origErr, "failed to %s", action)
+}
+
 // SetChangeLabels sets the necessary labels on the given change, marking it
 // ready for review and starting the commit queue (or submitting the change
-// outright, if there is no configured commit queue).
+// outright, if there is no configured commit queue). If unsetting WIP or
+// setting review labels fails, the change is abandoned.
 func SetChangeLabels(ctx context.Context, g gerrit.GerritInterface, ci *gerrit.ChangeInfo, emails []string, dryRun, canary bool) error {
 	// Mark the change as ready for review, if necessary.
 	if err := UnsetWIP(ctx, g, ci, 0); err != nil {
@@ -37,8 +50,7 @@ func SetChangeLabels(ctx context.Context, g gerrit.GerritInterface, ci *gerrit.C
 		labels = g.Config().SetDryRunLabels
 	}
 	if err := g.SetReview(ctx, ci, "", labels, emails, "", nil, "", 0, nil); err != nil {
-		// TODO(borenet): Should we try to abandon the CL?
-		return skerr.Wrapf(err, "failed to set review")
+		return abandonOnFailure(ctx, g, ci, "set review", "Failed to set review.", err)
 	}
 
 	// Manually submit if necessary.
@@ -68,10 +80,7 @@ func UnsetWIP(ctx context.Context, g gerrit.GerritInterface, change *gerrit.Chan
 		}
 		if change.WorkInProgress {
 			if err := g.SetReadyForReview(ctx, change); err != nil {
-				if err2 := g.Abandon(ctx, change, "Failed to set ready for review."); err2 != nil {
-					return fmt.Errorf("Failed to set ready for review with: %s\nand failed to abandon with: %s", err, err2)
-				}
-				return fmt.Errorf("Failed to set ready for review: %s", err)
+				return abandonOnFailure(ctx, g, change, "set ready for review", "Failed to set ready for review.", err)
 			}
 		}
 	}

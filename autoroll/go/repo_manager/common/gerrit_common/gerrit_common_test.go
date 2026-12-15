@@ -8,6 +8,8 @@ package gerrit_common
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -168,4 +170,75 @@ func TestCommitURLToGerritURL(t *testing.T) {
 		require.Equal(t, expect, actual)
 	}
 	test("https://skia.googlesource.com/skia.git/+show/16fe2a7fa5c404b7dac7bc83e28cb8fd9a1cc42e", "https://skia-review.googlesource.com")
+}
+
+func TestSetChangeLabels_AbandonsOnSetReviewError(t *testing.T) {
+	newCI := func() *gerrit.ChangeInfo {
+		return &gerrit.ChangeInfo{
+			Project: "test-project",
+			Issue:   123,
+			Patchsets: []*gerrit.Revision{
+				{ID: "ps1", Number: 1},
+				{ID: "ps2", Number: 2},
+			},
+			Revisions: map[string]*gerrit.Revision{
+				"ps1": {ID: "ps1", Number: 1},
+				"ps2": {ID: "ps2", Number: 2},
+			},
+		}
+	}
+	const reviewURL = gerrit_testutils.FakeGerritURL + "/a/changes/test-project~123/revisions/2/review"
+	const abandonURL = gerrit_testutils.FakeGerritURL + "/a/changes/test-project~123/abandon"
+	abandonReq := []byte(`{"message":"Failed to set review."}`)
+
+	t.Run("abandon succeeds", func(t *testing.T) {
+		mockGerrit := gerrit_testutils.NewGerrit(t)
+		ci := newCI()
+		_, reviewReq := mockGerrit.MakePostRequest(ci, "", gerrit.MergeLabels(mockGerrit.Gerrit.Config().SelfApproveLabels, mockGerrit.Gerrit.Config().SetCqLabels), []string{"reviewer@example.com"})
+		mockGerrit.Mock.MockOnce(reviewURL, mockhttpclient.MockPostError("application/json", reviewReq, "cannot post review on edit", http.StatusConflict))
+		mockGerrit.Mock.MockOnce(abandonURL, mockhttpclient.MockPostDialogue("application/json", abandonReq, []byte("")))
+
+		err := SetChangeLabels(t.Context(), mockGerrit.Gerrit, ci, []string{"reviewer@example.com"}, false, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "failed to set review")
+		require.NotContains(t, err.Error(), "failed to abandon")
+		mockGerrit.AssertEmpty()
+	})
+
+	t.Run("abandon also fails", func(t *testing.T) {
+		mockGerrit := gerrit_testutils.NewGerrit(t)
+		ci := newCI()
+		_, reviewReq := mockGerrit.MakePostRequest(ci, "", gerrit.MergeLabels(mockGerrit.Gerrit.Config().SelfApproveLabels, mockGerrit.Gerrit.Config().SetCqLabels), []string{"reviewer@example.com"})
+		mockGerrit.Mock.MockOnce(reviewURL, mockhttpclient.MockPostError("application/json", reviewReq, "cannot post review on edit", http.StatusConflict))
+		mockGerrit.Mock.MockOnce(abandonURL, mockhttpclient.MockPostError("application/json", abandonReq, "internal error", http.StatusInternalServerError))
+
+		err := SetChangeLabels(t.Context(), mockGerrit.Gerrit, ci, []string{"reviewer@example.com"}, false, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "failed to set review and failed to abandon")
+		mockGerrit.AssertEmpty()
+	})
+
+	t.Run("abandons even when context is cancelled", func(t *testing.T) {
+		var abandonPaths []string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			abandonPaths = append(abandonPaths, r.URL.EscapedPath())
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ts.Close()
+
+		g, err := gerrit.NewGerritWithConfig(gerrit.ConfigChromium, ts.URL, ts.Client())
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		err = SetChangeLabels(ctx, g, newCI(), []string{"reviewer@example.com"}, false, false)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, []string{"/a/changes/test-project~123/abandon"}, abandonPaths)
+
+		wipCI := newCI()
+		wipCI.WorkInProgress = true
+		err = UnsetWIP(ctx, g, wipCI, 0)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, []string{"/a/changes/test-project~123/abandon", "/a/changes/test-project~123/abandon"}, abandonPaths)
+	})
 }

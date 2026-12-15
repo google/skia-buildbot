@@ -934,3 +934,156 @@ func TestParseChangeURL(t *testing.T) {
 		})
 	}
 }
+
+func TestEditFile_EncodesBinaryContentJSON(t *testing.T) {
+	ci := &ChangeInfo{
+		Id:      "chromium%2Fsrc~12345",
+		Project: "chromium/src",
+		Issue:   12345,
+	}
+	for _, tc := range []struct {
+		name     string
+		filepath string
+		content  string
+		wantPath string
+	}{
+		{
+			name:     "regular file",
+			filepath: "third_party/openscreen/README.chromium",
+			content:  "line 1\nline 2\n",
+			wantPath: "/a/changes/chromium%2Fsrc~12345/edit/third_party%2Fopenscreen%2FREADME.chromium",
+		},
+		{
+			name:     "gitlink sha1",
+			filepath: "third_party/openscreen/src",
+			content:  "893e5a8c1d510123456789abcdef0123456789ab",
+			wantPath: "/a/changes/chromium%2Fsrc~12345/edit/third_party%2Fopenscreen%2Fsrc",
+		},
+		{
+			name:     "empty file",
+			filepath: "empty.txt",
+			content:  "",
+			wantPath: "/a/changes/chromium%2Fsrc~12345/edit/empty.txt",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath, gotContentType string
+			var gotBody []byte
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
+				gotPath = r.URL.EscapedPath()
+				gotContentType = r.Header.Get("Content-Type")
+				var err error
+				gotBody, err = io.ReadAll(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer ts.Close()
+
+			api, err := NewGerritWithConfig(ConfigChromium, ts.URL, ts.Client())
+			require.NoError(t, err)
+			require.NoError(t, api.EditFile(context.Background(), ci, tc.filepath, tc.content))
+			require.Equal(t, http.MethodPut, gotMethod)
+			require.Equal(t, tc.wantPath, gotPath)
+			require.Equal(t, "application/json", gotContentType)
+			var payload struct {
+				BinaryContent string `json:"binary_content"`
+			}
+			require.NoError(t, json.Unmarshal(gotBody, &payload))
+			require.Equal(t, "data:application/octet-stream;base64,"+base64.StdEncoding.EncodeToString([]byte(tc.content)), payload.BinaryContent)
+		})
+	}
+
+	t.Run("commit message delegates to SetCommitMessage", func(t *testing.T) {
+		var gotPath, gotContentType string
+		var gotBody []byte
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.EscapedPath()
+			gotContentType = r.Header.Get("Content-Type")
+			var err error
+			gotBody, err = io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer ts.Close()
+
+		api, err := NewGerritWithConfig(ConfigChromium, ts.URL, ts.Client())
+		require.NoError(t, err)
+		require.NoError(t, api.EditFile(context.Background(), ci, CommitMsgFileName, "Subject\n\nBody"))
+		require.Equal(t, "/a/changes/chromium%2Fsrc~12345/edit:message", gotPath)
+		require.Equal(t, "application/json", gotContentType)
+		var payload struct {
+			Message string `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(gotBody, &payload))
+		require.Equal(t, "Subject\n\nBody", payload.Message)
+	})
+
+	t.Run("commit message error includes body and reuses connection", func(t *testing.T) {
+		var addrs []string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			addrs = append(addrs, r.RemoteAddr)
+			if len(addrs) == 1 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprint(w, "ok")
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_, _ = fmt.Fprint(w, "no changes were made")
+		}))
+		defer ts.Close()
+
+		api, err := NewGerritWithConfig(ConfigChromium, ts.URL, ts.Client())
+		require.NoError(t, err)
+		require.NoError(t, api.EditFile(context.Background(), ci, CommitMsgFileName, "Subject"))
+		err = api.EditFile(context.Background(), ci, CommitMsgFileName, "Subject")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no changes were made")
+		require.Len(t, addrs, 2)
+		require.Equal(t, addrs[0], addrs[1])
+	})
+}
+
+func TestSetReviewAndAddCC_UsesNumericRevisionID(t *testing.T) {
+	const sha = "84e97171a6ac0123456789abcdef0123456789ab"
+	for _, tc := range []struct {
+		name    string
+		number  int64
+		wantRev string
+	}{
+		{name: "normal patchset", number: 2, wantRev: "2"},
+		{name: "max numeric patchset", number: 99999, wantRev: "99999"},
+		{name: "zero falls back to sha", number: 0, wantRev: sha},
+		{name: "over limit falls back to sha", number: 100000, wantRev: sha},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var paths []string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.EscapedPath())
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer ts.Close()
+
+			api, err := NewGerritWithConfig(ConfigChromium, ts.URL, ts.Client())
+			require.NoError(t, err)
+			ci := &ChangeInfo{
+				Project: "chromium/src",
+				Issue:   8901598,
+				Patchsets: []*Revision{
+					{ID: "1111111111111111111111111111111111111111", Number: 1},
+					{ID: sha, Number: tc.number},
+				},
+			}
+			require.NoError(t, api.SetReview(context.Background(), ci, "", map[string]int{"Commit-Queue": 2}, nil, NotifyDefault, nil, "", 0, nil))
+			require.NoError(t, api.AddCC(context.Background(), ci, []string{"cc@example.com"}))
+			wantPath := fmt.Sprintf("/a/changes/chromium%%2Fsrc~8901598/revisions/%s/review", tc.wantRev)
+			require.Equal(t, []string{wantPath, wantPath}, paths)
+		})
+	}
+}

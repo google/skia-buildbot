@@ -1021,7 +1021,7 @@ func (g *Gerrit) SetReviewWithComments(ctx context.Context, issue *ChangeInfo, m
 		postData["reviewers"] = revs
 	}
 	latestPatchset := issue.Patchsets[len(issue.Patchsets)-1]
-	return g.postJson(ctx, fmt.Sprintf("/changes/%s/revisions/%s/review", FullChangeId(issue), latestPatchset.ID), postData)
+	return g.postJson(ctx, fmt.Sprintf("/changes/%s/revisions/%s/review", FullChangeId(issue), revisionID(latestPatchset)), postData)
 }
 
 type reviewerWithState struct {
@@ -1040,7 +1040,18 @@ func (g *Gerrit) AddCC(ctx context.Context, issue *ChangeInfo, ccList []string) 
 	}
 	postData := map[string]interface{}{"reviewers": ccs}
 	latestPatchset := issue.Patchsets[len(issue.Patchsets)-1]
-	return g.postJson(ctx, fmt.Sprintf("/changes/%s/revisions/%s/review", FullChangeId(issue), latestPatchset.ID), postData)
+	return g.postJson(ctx, fmt.Sprintf("/changes/%s/revisions/%s/review", FullChangeId(issue), revisionID(latestPatchset)), postData)
+}
+
+// revisionID returns the numeric patchset ID when within Gerrit's supported
+// range (1..99999), falling back to the commit SHA. Using the patchset number
+// avoids Gerrit falling back to a stale change-edit ref on replica lag after
+// PublishChangeEdit (which yields HTTP 409 instead of retryable HTTP 404).
+func revisionID(rev *Revision) string {
+	if rev.Number >= 1 && rev.Number <= 99999 {
+		return strconv.FormatInt(rev.Number, 10)
+	}
+	return rev.ID
 }
 
 // AddComment adds a message to the issue.
@@ -1194,8 +1205,13 @@ func (g *Gerrit) put(ctx context.Context, suburl string, b []byte) error {
 	if err != nil {
 		return err
 	}
+	defer util.Close(resp.Body)
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return skerr.Wrapf(err, "Could not read response body")
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode > http.StatusNoContent {
-		return skerr.Fmt("Got status %s (%d)", resp.Status, resp.StatusCode)
+		return skerr.Fmt("Got status %s (%d); response:\n%s", resp.Status, resp.StatusCode, string(bodyBytes))
 	}
 	return nil
 }
@@ -1735,16 +1751,32 @@ func (g *Gerrit) CreateCherryPickChange(ctx context.Context, changeID, revisionI
 // one is not already active. You must call PublishChangeEdit in order for the
 // change to become a new patch set, otherwise it has no effect.
 func (g *Gerrit) EditFile(ctx context.Context, ci *ChangeInfo, filepath, content string) error {
+	if filepath == CommitMsgFileName {
+		return g.SetCommitMessage(ctx, ci, content)
+	}
 	// Respect the rate limit.
 	if err := g.rl.Wait(ctx); err != nil {
 		return err
 	}
 
+	// Send FileContentInput JSON with base64 binary_content so Gerrit buffers
+	// the payload in memory before its internal retry loop; raw-body PUTs wrap
+	// the non-rewindable servlet stream and fail with HTTP 400 on retry.
+	body, err := json.Marshal(struct {
+		BinaryContent string `json:"binary_content"`
+	}{
+		BinaryContent: "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString([]byte(content)),
+	})
+	if err != nil {
+		return skerr.Wrapf(err, "Failed to encode EditFile payload")
+	}
+
 	u := g.apiUrl + fmt.Sprintf("/changes/%s/edit/%s", ci.Id, url.QueryEscape(filepath))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, strings.NewReader(content))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(body))
 	if err != nil {
 		return skerr.Wrapf(err, "Failed to create PUT request")
 	}
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.doRequest(req)
 	if err != nil {
 		sklog.Infof("Attempted to write the following content to %s:\n%s", filepath, content)
