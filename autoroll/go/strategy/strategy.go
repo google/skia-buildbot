@@ -52,6 +52,28 @@ func (c *StrategyChange) Copy() *StrategyChange {
 	}
 }
 
+// Load implements datastore.PropertyLoadSaver, ignoring unknown properties so
+// rolling schema changes on StrategyChange do not fail with ErrFieldMismatch.
+// Filtering before LoadStruct prevents an unknown property from masking a type
+// mismatch on a known field
+func (c *StrategyChange) Load(ps []datastore.Property) error {
+	known := make([]datastore.Property, 0, len(ps))
+	for _, p := range ps {
+		switch p.Name {
+		case "message", "strategy", "roller", "time", "user":
+			known = append(known, p)
+		}
+	}
+	return datastore.LoadStruct(c, known)
+}
+
+// Save implements datastore.PropertyLoadSaver
+func (c *StrategyChange) Save() ([]datastore.Property, error) {
+	return datastore.SaveStruct(c)
+}
+
+var _ datastore.PropertyLoadSaver = &StrategyChange{}
+
 // StrategyHistory tracks the history of StrategyChanges for all autorollers.
 type StrategyHistory interface {
 	// Add inserts a new StrategyChange.

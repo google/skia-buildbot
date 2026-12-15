@@ -39,5 +39,6 @@ go_test(
         "//go/ds",
         "//go/ds/testutil",
         "@com_github_stretchr_testify//require",
+        "@com_google_cloud_go_datastore//:datastore",
     ],
 )

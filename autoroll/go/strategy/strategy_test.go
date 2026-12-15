@@ -8,8 +8,11 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
+	"time"
 
+	"cloud.google.com/go/datastore"
 	"github.com/stretchr/testify/require"
 	"go.skia.org/infra/go/ds"
 	"go.skia.org/infra/go/ds/testutil"
@@ -118,4 +121,129 @@ func TestGetHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 3)
 	require.Equal(t, 0, nextOffset)
+}
+
+// TestStrategyChangePropertyLoadSaver verifies that StrategyChange ignores
+// unknown datastore properties during rolling schema upgrades while preserving
+// type-mismatch errors on known fields and round-tripping all struct fields
+func TestStrategyChangePropertyLoadSaver(t *testing.T) {
+	ctx := context.Background()
+	testutil.InitDatastore(t, ds.KIND_AUTOROLL_STRATEGY)
+
+	ts := time.Date(2026, 12, 15, 12, 34, 56, 0, time.UTC)
+	validStrategies := []string{
+		ROLL_STRATEGY_BATCH,
+		ROLL_STRATEGY_N_BATCH,
+		ROLL_STRATEGY_SINGLE,
+	}
+	putEntity := func(t *testing.T, src interface{}) *datastore.Key {
+		t.Helper()
+		key := ds.NewKey(ds.KIND_AUTOROLL_STRATEGY)
+		key.Parent = fakeAncestor()
+		key, err := ds.DS.Put(ctx, key, src)
+		require.NoError(t, err)
+		return key
+	}
+
+	t.Run("round_trip_all_fields", func(t *testing.T) {
+		require.Equal(t, 5, reflect.TypeOf(StrategyChange{}).NumField(),
+			"update StrategyChange.Load and this test when changing fields")
+		want := &StrategyChange{
+			Message:  "round-trip message",
+			Strategy: ROLL_STRATEGY_SINGLE,
+			Roller:   "roller-roundtrip",
+			Time:     ts,
+			User:     "user@google.com",
+		}
+		putEntity(t, want)
+
+		sh, err := NewDatastoreStrategyHistory(ctx, want.Roller, validStrategies)
+		require.NoError(t, err)
+		require.Equal(t, want, sh.CurrentStrategy())
+		hist, _, err := sh.GetHistory(ctx, 0)
+		require.NoError(t, err)
+		require.Equal(t, []*StrategyChange{want}, hist)
+	})
+
+	t.Run("unknown_fields_ignored", func(t *testing.T) {
+		const roller = "roller-unknown-fields"
+		raw := datastore.PropertyList{
+			{Name: "message", Value: "from newer binary"},
+			{Name: "strategy", Value: ROLL_STRATEGY_N_BATCH},
+			{Name: "roller", Value: roller},
+			{Name: "time", Value: ts},
+			{Name: "user", Value: "new@google.com"},
+			{Name: "batch_size", Value: int64(20)},
+			{Name: "future_field", Value: "ignored"},
+		}
+		putEntity(t, &raw)
+
+		sh, err := NewDatastoreStrategyHistory(ctx, roller, validStrategies)
+		require.NoError(t, err)
+		want := &StrategyChange{
+			Message:  "from newer binary",
+			Strategy: ROLL_STRATEGY_N_BATCH,
+			Roller:   roller,
+			Time:     ts,
+			User:     "new@google.com",
+		}
+		require.Equal(t, want, sh.CurrentStrategy())
+		hist, _, err := sh.GetHistory(ctx, 0)
+		require.NoError(t, err)
+		require.Equal(t, []*StrategyChange{want}, hist)
+	})
+
+	t.Run("known_field_type_mismatch_not_masked", func(t *testing.T) {
+		const roller = "roller-type-mismatch"
+		// Place unknown properties after the bad "strategy" property so a
+		// direct Load call deterministically catches post-hoc error filtering
+		raw := datastore.PropertyList{
+			{Name: "message", Value: "corrupt strategy"},
+			{Name: "strategy", Value: int64(42)},
+			{Name: "roller", Value: roller},
+			{Name: "time", Value: ts},
+			{Name: "user", Value: "corrupt@google.com"},
+			{Name: "batch_size", Value: int64(20)},
+			{Name: "future_field", Value: "ignored"},
+		}
+		var direct StrategyChange
+		err := direct.Load(raw)
+		var directErr *datastore.ErrFieldMismatch
+		require.ErrorAs(t, err, &directErr)
+		require.Equal(t, "strategy", directErr.FieldName)
+		require.Contains(t, directErr.Reason, "type mismatch")
+
+		key := putEntity(t, &raw)
+		var got StrategyChange
+		err = ds.DS.Get(ctx, key, &got)
+		var fieldErr *datastore.ErrFieldMismatch
+		require.ErrorAs(t, err, &fieldErr)
+		require.Equal(t, "strategy", fieldErr.FieldName)
+		require.Contains(t, fieldErr.Reason, "type mismatch")
+
+		_, err = NewDatastoreStrategyHistory(ctx, roller, validStrategies)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "type mismatch")
+	})
+
+	t.Run("save_writes_only_legacy_fields", func(t *testing.T) {
+		const roller = "roller-legacy-save"
+		sh, err := NewDatastoreStrategyHistory(ctx, roller, validStrategies)
+		require.NoError(t, err)
+		require.NoError(t, sh.Add(ctx, ROLL_STRATEGY_SINGLE, "user@google.com", "msg"))
+
+		q := ds.NewQuery(ds.KIND_AUTOROLL_STRATEGY).Ancestor(fakeAncestor()).
+			Filter("roller =", roller).Order("-time").Limit(1)
+		var raws []datastore.PropertyList
+		_, err = ds.DS.GetAll(ctx, q, &raws)
+		require.NoError(t, err)
+		require.Len(t, raws, 1)
+
+		names := make([]string, 0, len(raws[0]))
+		for _, p := range raws[0] {
+			names = append(names, p.Name)
+		}
+		wantNames := []string{"message", "roller", "strategy", "time", "user"}
+		require.ElementsMatch(t, wantNames, names)
+	})
 }
