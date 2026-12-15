@@ -70,37 +70,33 @@ func newApp() *cli.App {
 		flagUser                = "user"
 		flagWorkspace           = "workspace"
 	)
+	configureRetries := func(ctx *cli.Context) error {
+		maxElapsedTime := ctx.Duration(flagRetryMaxElapsedTime)
+		if maxElapsedTime < 0 {
+			return skerr.Fmt("--%s must be non-negative, got %s", flagRetryMaxElapsedTime, maxElapsedTime)
+		}
+		// Wrap ctx before exec.WithRetryContext so backoff.Permanent is evaluated
+		// inside the retry loop rather than outside it.
+		ctx.Context = withPermanentNoNewChanges(ctx.Context)
+
+		// Enable retries with backoff for all commands.
+		ctx.Context = exec.WithRetryContext(ctx.Context, &backoff.ExponentialBackOff{
+			InitialInterval:     5 * time.Second,
+			RandomizationFactor: 0.5,
+			Multiplier:          2,
+			MaxInterval:         time.Minute,
+			MaxElapsedTime:      maxElapsedTime,
+			Stop:                backoff.Stop,
+			Clock:               backoff.SystemClock,
+		})
+		return nil
+	}
+	// Register --retry-max-elapsed-time on each subcommand rather than cli.App.Flags.
+	// td.StartRun calls common.Init, which runs flag.Parse on os.Args[1:] and stops
+	// at the first non-flag argument, rejecting flags placed before the subcommand.
 	return &cli.App{
 		Name:        "build-images",
 		Description: `build-images is used for building Skia Infrastructure Docker images using Bazel or repository Docker build scripts. It is intended to run inside of Louhi as part of a CD pipeline.`,
-		Flags: []cli.Flag{
-			&cli.DurationFlag{
-				Name:  flagRetryMaxElapsedTime,
-				Value: 15 * time.Minute,
-				Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
-			},
-		},
-		Before: func(ctx *cli.Context) error {
-			maxElapsedTime := ctx.Duration(flagRetryMaxElapsedTime)
-			if maxElapsedTime < 0 {
-				return skerr.Fmt("--%s must be non-negative, got %s", flagRetryMaxElapsedTime, maxElapsedTime)
-			}
-			// Wrap ctx before exec.WithRetryContext so backoff.Permanent is evaluated
-			// inside the retry loop rather than outside it.
-			ctx.Context = withPermanentNoNewChanges(ctx.Context)
-
-			// Enable retries with backoff for all commands.
-			ctx.Context = exec.WithRetryContext(ctx.Context, &backoff.ExponentialBackOff{
-				InitialInterval:     5 * time.Second,
-				RandomizationFactor: 0.5,
-				Multiplier:          2,
-				MaxInterval:         time.Minute,
-				MaxElapsedTime:      maxElapsedTime,
-				Stop:                backoff.Stop,
-				Clock:               backoff.SystemClock,
-			})
-			return nil
-		},
 		Commands: []*cli.Command{
 			{
 				Name:        "build-bazel",
@@ -159,7 +155,13 @@ func newApp() *cli.App {
 						Usage:    "Email address to attribute the build.",
 						Required: true,
 					},
+					&cli.DurationFlag{
+						Name:  flagRetryMaxElapsedTime,
+						Value: 15 * time.Minute,
+						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
+					},
 				},
+				Before: configureRetries,
 				Action: func(ctx *cli.Context) error {
 					return buildBazel(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.StringSlice(flagTarget), ctx.StringSlice(flagExtraBazelArg), ctx.String(flagFreezeFile))
 				},
@@ -219,7 +221,13 @@ func newApp() *cli.App {
 						Usage:    "Email address to attribute the build.",
 						Required: true,
 					},
+					&cli.DurationFlag{
+						Name:  flagRetryMaxElapsedTime,
+						Value: 15 * time.Minute,
+						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
+					},
 				},
+				Before: configureRetries,
 				Action: func(ctx *cli.Context) error {
 					return buildDocker(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.String(flagBuildDir), ctx.String(flagBuildScript), ctx.String(flagAppName), ctx.String(flagImagePath), ctx.String(flagFreezeFile))
 				},
@@ -269,7 +277,13 @@ func newApp() *cli.App {
 						Usage:    "URL of the repo which triggered the build.",
 						Required: false,
 					},
+					&cli.DurationFlag{
+						Name:  flagRetryMaxElapsedTime,
+						Value: 15 * time.Minute,
+						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
+					},
 				},
+				Before: configureRetries,
 				Action: func(ctx *cli.Context) error {
 					dc, err := docker.NewClient(ctx.Context)
 					if err != nil {
@@ -333,7 +347,13 @@ func newApp() *cli.App {
 						Usage:    "Optional Gerrit topic used to reuse the newest open CL in the topic and abandon extra open duplicates.",
 						Required: false,
 					},
+					&cli.DurationFlag{
+						Name:  flagRetryMaxElapsedTime,
+						Value: 15 * time.Minute,
+						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
+					},
 				},
+				Before: configureRetries,
 				Action: func(ctx *cli.Context) error {
 					dedupTopic := ctx.String(flagDedupTopic)
 					if err := cd.ValidateDedupTopic(dedupTopic); err != nil {
@@ -367,7 +387,7 @@ func newApp() *cli.App {
 				},
 			},
 		},
-		Usage: "build-images [global options] <subcommand>",
+		Usage: "build-images <subcommand>",
 	}
 }
 

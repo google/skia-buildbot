@@ -51,6 +51,7 @@ go_test(
     ],
     embed = [":build-images_lib"],
     deps = [
+        "//go/common",
         "//go/docker",
         "//go/docker/mocks",
         "//go/exec",
