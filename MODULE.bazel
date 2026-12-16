@@ -672,13 +672,13 @@ cipd.download_http(
     name = "docker-credential-luci",
     cipd_package = "infra/tools/luci/docker-credential-luci/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "2d60bfbdae71e94f488b1cd8280d3bdc3d97abc442ee281108b681e9833d28de",
-        "linux-arm64": "f5886d55a49cbac684867f563720bf03323b10bc4b71b9a44c4d1adb130bd0ae",
-        "mac-amd64": "89e12f8a05c7a20b191681cb1029c15aafe9c9e86c774237d20e315a6b0d3ab8",
-        "mac-arm64": "ed07e81858153ff59ef96d47d9feef077b115173accb11f1d69d1b6211eac3cc",
-        "windows-amd64": "ddaab1d2a3ef6c6eca0d1e116a21b12ba370909b2cf43ee77f2eda144d05f1d4",
+        "linux-amd64": "44b6a71221fbc3897ae2dd028f718fb1fe2f4f5bcbf5e59628b104b22c3c7a6a",
+        "linux-arm64": "0af7fa474b1cc3786f4e2ce59bb22d2fa7c6c70eb1838d21bdaa0a957b393f2d",
+        "mac-amd64": "b7514c474ec7bd811c51f14150774c02bfef188bc19cbc37e4bf43b7407ce3ac",
+        "mac-arm64": "4a065f31ae7804bc17401afdf2235934118784e37910edeb46ce2d6fb26b2ee1",
+        "windows-amd64": "f4a68c5e16c154d1268344cf90e83941f31caf18b4ffcac35ca432d8d052cd89",
     },
-    tag = "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
+    tag = "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
 )
 use_repo(cipd, "docker-credential-luci_linux-amd64")
 
