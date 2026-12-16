@@ -686,13 +686,13 @@ cipd.download_http(
     name = "git-credential-luci",
     cipd_package = "infra/tools/luci/git-credential-luci/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "7c6a158b2096c288299759bf36c7b1421c614c31dad4717e0a6f6c7ddd75bb03",
-        "linux-arm64": "f244587cf57ce5368f4a035bed2cae3780338aac833d835f0edcb6db2c6149fc",
-        "mac-amd64": "f7b4bb5d2ab3c1a17ac9638bd809e9cc83080d97dffe89a61375a1114caa5610",
-        "mac-arm64": "ef787c0a25cf628069e98104fe322e69d2a79ce8ce53238d08791e99d754d097",
-        "windows-amd64": "6e973da8f26a377531c6db02b192dd54dfe5a79971474c52d1852f8749f20df0",
+        "linux-amd64": "6cf4c81166e12243dd7c0bdb2a41ac8bf6c8ab7f4d5632145e92b1c89827bfaa",
+        "linux-arm64": "0ad669ec4648948641d5892223df10653f969d5777b8fb594a99a8b9d049761b",
+        "mac-amd64": "9787b709ff8e1ff6d924b1bdbf742f2826891f8c7f8bb274cb19b911b17b6db5",
+        "mac-arm64": "2d70732643de128d68fd203f1d4ef9b57f1d4e6e1edc9b5d16afa5b22aa0c21b",
+        "windows-amd64": "1accd9774f40d051043671be0f695c4cdcf677e75a8e06e22bf40d5640c3fea0",
     },
-    tag = "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
+    tag = "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
 )
 use_repo(cipd, "git-credential-luci_linux-amd64")
 
