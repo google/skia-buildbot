@@ -2280,7 +2280,7 @@
     "@@rules_oci+//oci:extensions.bzl%oci": {
       "general": {
         "bzlTransitiveDigest": "48mBsGmRAc9avLzUVYibjYzgMDj5MPLQjRGJUm1fvjA=",
-        "usagesDigest": "XPKE2d1ywbuGsvVcFMIMkPpeXGHCx8d3StQ9GF5ADhg=",
+        "usagesDigest": "OWevEHWfdkhDS85vM8N5FuSb6ab410+y7YTkgye55Lk=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -2292,7 +2292,7 @@
               "scheme": "https",
               "registry": "gcr.io",
               "repository": "skia-public/jsfiddle-final",
-              "identifier": "sha256:38fc119522648d184fed1771d46c83c59f27e3cd3ebb0dc247ac476f1ca7953c",
+              "identifier": "sha256:519b89a9b1f21968f3591184e77106f71fd7efddd64caeecf41693b4276232eb",
               "target_name": "pinned_jsfiddle_single",
               "bazel_tags": []
             }
@@ -2305,7 +2305,7 @@
               "scheme": "https",
               "registry": "gcr.io",
               "repository": "skia-public/jsfiddle-final",
-              "identifier": "sha256:38fc119522648d184fed1771d46c83c59f27e3cd3ebb0dc247ac476f1ca7953c",
+              "identifier": "sha256:519b89a9b1f21968f3591184e77106f71fd7efddd64caeecf41693b4276232eb",
               "platforms": {},
               "platform": "@@rules_oci+//oci:pinned_jsfiddle_single",
               "bzlmod_repository": "pinned_jsfiddle",
