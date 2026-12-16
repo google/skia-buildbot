@@ -1,9 +1,9 @@
 version: 1
 sources:
   - channel: trixie main
-    url: https://snapshot-cloudflare.debian.org/archive/debian/20261209T083244Z
+    url: https://snapshot-cloudflare.debian.org/archive/debian/20261216T145523Z
   - channel: trixie-security main
-    url: https://snapshot-cloudflare.debian.org/archive/debian-security/20261209T080722Z
+    url: https://snapshot-cloudflare.debian.org/archive/debian-security/20261216T150903Z
 archs:
   - amd64
 packages:
