@@ -775,13 +775,13 @@ cipd.download_http(
     name = "cpython3",
     cipd_package = "infra/3pp/tools/cpython3/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "921171918f053f7571bae6ff741116d0bdcfb964253d38c4d97b4015118eb538",
-        "linux-arm64": "890e7c6e705bbb88957fcd4f5ee3b1faf9dc5f0d4fd935455770012c4f268329",
-        "mac-amd64": "dbb199ac5951c95cfaf8e8e2d23c8139855df2a02ddf31122d3ceca7df28e842",
-        "mac-arm64": "47045bc53b6f3168080a060c3f1a7cc6fa55a285377007ca5d14cac4a58e6d93",
-        "windows-amd64": "fa483819a93a14989dc437c49fd57cb1183e0453d6470d9e11874962b748958c",
+        "linux-amd64": "95ae7d16e77d4ca2f3348a25eba17dfeeb8dbe525043e8c52f8f1ea9ce51162a",
+        "linux-arm64": "79298920e34ed2fe477729d54f26ee7897f139e1f0958d96e2755b668471afbb",
+        "mac-amd64": "3326394a31f4938b723e8642519e4c4ee76ed42177ad69675bd548efa7a9f7c2",
+        "mac-arm64": "42553c9dab5673ce7d363434e3e17a2db43a3d903dbf112d086fff202873ce51",
+        "windows-amd64": "eda17186512ae0be3bc1aa45e9bda566f666a9dab039098355ffb76b76d23700",
     },
-    tag = "version:3@3.14.11.chromium.5",
+    tag = "version:3@3.14.11.chromium.7",
 )
 use_repo(cipd, "cpython3_linux-amd64")
 
