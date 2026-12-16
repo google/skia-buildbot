@@ -111,7 +111,7 @@ var PACKAGES = map[string]*Package{
 	"skia/tools/bazel_test_all/${platform}": {
 		Path:    ".",
 		Name:    "skia/tools/bazel_test_all/${platform}",
-		Version: "git_revision:bf457f3bb15b6b2cd572ef8ef7734535bc96607c",
+		Version: "git_revision:c94c4650ae07f5a65a23c0b9be76bf0e47a45ac8",
 	},
 	"skia/tools/command_wrapper/${platform}": {
 		Path:    ".",
