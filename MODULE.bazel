@@ -658,13 +658,13 @@ cipd.download_http(
     name = "luci-auth",
     cipd_package = "infra/tools/luci-auth/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "f53c7e3795b0971dd3fa7c1708ea77cf0ebeb6889808b971b9f9d2d2bd10b7b1",
-        "linux-arm64": "b6ee2f674cf1b2c87457959a34951f7279855c7a11dfeecf4c2e045c8affa172",
-        "mac-amd64": "3cec018d0a27e66abe4d3c0591971bcd91a626d91c3f9150e14d2dd88bbdbb67",
-        "mac-arm64": "20482ecefec66f393836623af8693bea96f804400b50633cf8a704c70944797c",
-        "windows-amd64": "3316882f92fb478f38818c5698583720c60ba214597c4d30e9e9a39a09e791e5",
+        "linux-amd64": "4ca40e9469a8ccbfb2174d1f9eb5ef067501451f00b950289fff74bb380eef17",
+        "linux-arm64": "1ca60137fc28de982e10df24b15486fe4ac0aaa45ea6f52c5716a4ed7beb419b",
+        "mac-amd64": "200720f186e433d4112ca1d042bd337ecf721105eeba74a2ec3f7f1092dbc7b9",
+        "mac-arm64": "616d9b6662d41f7313c3f8d84db00e23e8c9c49662a3a5c9cdac249d50346c1f",
+        "windows-amd64": "6701364b0a343931a0e74cff4dac04d4e266cdf79ef08c636fddb2e1f7f34fbc",
     },
-    tag = "git_revision:ba11779ecba1c7cd2bd0ae3e763e4e947f2c5315",
+    tag = "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
 )
 use_repo(cipd, "luci-auth_linux-amd64")
 
