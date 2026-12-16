@@ -761,13 +761,13 @@ cipd.download_http(
     name = "goldctl",
     cipd_package = "skia/tools/goldctl/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "fcbf1000497a158576a31e5c51b65bf3edc18abe590b188a2d7717a1401e3c2c",
-        "linux-arm64": "fdc869b265fd5de594f4e04fbf9191c365a35a7957fce8e195bcbc11e7e9d34c",
-        "mac-amd64": "587f54fc9df7cf3e3ce3c77b05c6dcf747b4b2eb2e8e8f08cfea93d7e35f6266",
-        "mac-arm64": "77b1550116bc06fbe5a9d2d5a07797e1a2315e28f35a042eb3252b34918d75eb",
-        "windows-amd64": "36c1c7699e53406f4c94ca8c1030adb3084865df2d76c6aa37e61afa36b73247",
+        "linux-amd64": "f6b30e5691fbd4d6d3f2a7b3c4d0da98347eb9774fd083194d041cb72419b5a8",
+        "linux-arm64": "c0fe7e2a5a62962f88501d9802b4515fa9b65275caade10402e4002bb58f4170",
+        "mac-amd64": "4317bc7553a5864705248c22ad841e463319d3144565d01cb02cb3e60de76c9f",
+        "mac-arm64": "1b728d7f44fdfe112f23bb0bce76ffa59d55f2235e0da933acb8771f60eb1fa8",
+        "windows-amd64": "2d53d04499d54300b8592a8aa62b36e52532f1dbf37fb52c7b77c849abb01981",
     },
-    tag = "git_revision:9d7b803f4cd33132925c9dc65d507c683f4effdc",
+    tag = "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
 )
 use_repo(cipd, "goldctl_linux-amd64")
 

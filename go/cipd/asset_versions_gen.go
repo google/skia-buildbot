@@ -121,7 +121,7 @@ var PACKAGES = map[string]*Package{
 	"skia/tools/goldctl/${platform}": {
 		Path:    ".",
 		Name:    "skia/tools/goldctl/${platform}",
-		Version: "git_revision:9d7b803f4cd33132925c9dc65d507c683f4effdc",
+		Version: "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
 	},
 	"skia/tools/presubmit/${platform}": {
 		Path:    ".",
