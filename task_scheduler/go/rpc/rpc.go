@@ -24,6 +24,8 @@ import (
 	"go.skia.org/infra/task_scheduler/go/skip_tasks"
 	"go.skia.org/infra/task_scheduler/go/task_cfg_cache"
 	"go.skia.org/infra/task_scheduler/go/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -305,17 +307,18 @@ func (s *taskSchedulerServiceImpl) GetTask(ctx context.Context, req *GetTaskRequ
 	if err != nil {
 		return nil, err
 	}
-	if req.IncludeStats {
+	if req.IncludeStats && task.SwarmingTaskId != "" {
 		taskExecutor := s.taskExecs.Get(task.TaskExecutor)
 		if taskExecutor == nil {
 			sklog.Errorf("Task %s has unknown executor %q; cannot include stats", task.Id, task.TaskExecutor)
 		} else {
 			swarmingTask, err := taskExecutor.GetTaskResult(ctx, task.SwarmingTaskId, true)
 			if err != nil {
-				sklog.Error(err)
-				return nil, twirp.InternalError("Failed to retrieve Swarming task")
-			}
-			if swarmingTask.Stats != nil {
+				if status.Code(err) != codes.NotFound {
+					sklog.Error(err)
+					return nil, twirp.InternalError("Failed to retrieve Swarming task")
+				}
+			} else if swarmingTask.Stats != nil {
 				task.Stats = &TaskStats{
 					TotalOverheadS:    float32(swarmingTask.Stats.TotalOverheadS),
 					DownloadOverheadS: float32(swarmingTask.Stats.DownloadOverheadS),

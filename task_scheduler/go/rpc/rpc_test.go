@@ -7,9 +7,11 @@ package rpc
 
 import (
 	context "context"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	twirp "github.com/twitchtv/twirp"
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
@@ -22,6 +24,7 @@ import (
 	"go.skia.org/infra/go/gitstore"
 	"go.skia.org/infra/go/gitstore/mem_gitstore"
 	"go.skia.org/infra/go/roles"
+	"go.skia.org/infra/go/sklog/sklogimpl"
 	"go.skia.org/infra/go/swarming/v2/mocks"
 	"go.skia.org/infra/go/testutils"
 	"go.skia.org/infra/task_scheduler/go/db"
@@ -32,6 +35,8 @@ import (
 	tcc_testutils "go.skia.org/infra/task_scheduler/go/task_cfg_cache/testutils"
 	"go.skia.org/infra/task_scheduler/go/task_execution/swarmingv2"
 	"go.skia.org/infra/task_scheduler/go/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -130,8 +135,9 @@ func setup(t *testing.T) (context.Context, *taskSchedulerServiceImpl, *types.Tas
 	require.NoError(t, d.PutJob(ctx, job))
 
 	task := &types.Task{
-		Commits: hashes,
-		Created: time.Now(),
+		Commits:        hashes,
+		Created:        time.Now(),
+		SwarmingTaskId: "fake-swarming-task-id",
 		TaskKey: types.TaskKey{
 			Name: "task",
 			RepoState: types.RepoState{
@@ -401,6 +407,93 @@ func TestGetTask(t *testing.T) {
 	require.Equal(t, float32(10.0), res.Task.Stats.TotalOverheadS)
 	require.Equal(t, float32(6.0), res.Task.Stats.DownloadOverheadS)
 	require.Equal(t, float32(4.0), res.Task.Stats.UploadOverheadS)
+}
+
+func countErrorLogs(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var count atomic.Int32
+	t.Cleanup(func() {
+		sklogimpl.SetMetricsCallback(func(sklogimpl.Severity) {})
+	})
+	sklogimpl.SetMetricsCallback(func(s sklogimpl.Severity) {
+		if s == sklogimpl.Error {
+			count.Add(1)
+		}
+	})
+	return &count
+}
+
+func TestGetTask_IncludeStatsErrors(t *testing.T) {
+	errorLogs := countErrorLogs(t)
+
+	newService := func(t *testing.T, task *types.Task) (*taskSchedulerServiceImpl, *mocks.SwarmingV2Client) {
+		t.Helper()
+		d := memory.NewInMemoryDB()
+		require.NoError(t, d.PutTask(context.Background(), task))
+		swarm := mocks.NewSwarmingV2Client(t)
+		taskExec := swarmingv2.NewSwarmingV2TaskExecutor(swarm, "fake-swarming", "fake-cas-instance", "fake-pubsub-topic", "fake-realm", []string{"Skia"})
+		srv := newTaskSchedulerServiceImpl(context.Background(), d, nil, nil, nil, types.TaskExecutors{taskExec})
+		return srv, swarm
+	}
+
+	makeTask := func(swarmingTaskID string) *types.Task {
+		return &types.Task{
+			Created:        time.Now(),
+			SwarmingTaskId: swarmingTaskID,
+			TaskKey: types.TaskKey{
+				Name: "task",
+				RepoState: types.RepoState{
+					Repo: fakeRepo,
+				},
+			},
+		}
+	}
+
+	t.Run("Swarming NotFound omits stats without ERROR log", func(t *testing.T) {
+		errorLogs.Store(0)
+		task := makeTask("expired-task-id")
+		srv, swarm := newService(t, task)
+		swarm.On("GetResult", testutils.AnyContext, &apipb.TaskIdWithPerfRequest{
+			TaskId:                  "expired-task-id",
+			IncludePerformanceStats: true,
+		}).Return(nil, status.Error(codes.NotFound, "no such task")).Once()
+
+		res, err := srv.GetTask(context.Background(), &GetTaskRequest{Id: task.Id, IncludeStats: true})
+		require.NoError(t, err)
+		require.Equal(t, task.Id, res.Task.Id)
+		require.Nil(t, res.Task.Stats)
+		require.Zero(t, errorLogs.Load())
+	})
+
+	t.Run("empty SwarmingTaskId skips Swarming without ERROR log", func(t *testing.T) {
+		errorLogs.Store(0)
+		task := makeTask("")
+		srv, swarm := newService(t, task)
+
+		res, err := srv.GetTask(context.Background(), &GetTaskRequest{Id: task.Id, IncludeStats: true})
+		require.NoError(t, err)
+		require.Equal(t, task.Id, res.Task.Id)
+		require.Nil(t, res.Task.Stats)
+		swarm.AssertNotCalled(t, "GetResult", mock.Anything, mock.Anything)
+		require.Zero(t, errorLogs.Load())
+	})
+
+	t.Run("Swarming internal error returns Twirp Internal and logs ERROR", func(t *testing.T) {
+		errorLogs.Store(0)
+		task := makeTask("error-task-id")
+		srv, swarm := newService(t, task)
+		swarm.On("GetResult", testutils.AnyContext, &apipb.TaskIdWithPerfRequest{
+			TaskId:                  "error-task-id",
+			IncludePerformanceStats: true,
+		}).Return(nil, status.Error(codes.Internal, "swarming unavailable")).Once()
+
+		_, err := srv.GetTask(context.Background(), &GetTaskRequest{Id: task.Id, IncludeStats: true})
+		require.Error(t, err)
+		twerr, ok := err.(twirp.Error)
+		require.True(t, ok)
+		require.Equal(t, twirp.Internal, twerr.Code())
+		require.Equal(t, int32(1), errorLogs.Load())
+	})
 }
 
 func TestSearchTasks(t *testing.T) {

@@ -11,9 +11,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"cloud.google.com/go/bigtable"
 	"cloud.google.com/go/datastore"
@@ -21,7 +21,6 @@ import (
 	annopb "go.chromium.org/luci/luciexe/legacy/annotee/proto"
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 	"go.skia.org/infra/go/auth"
-	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	swarmingv2 "go.skia.org/infra/go/swarming/v2"
 	"go.skia.org/infra/go/timer"
@@ -33,6 +32,8 @@ import (
 	ts_db "go.skia.org/infra/task_scheduler/go/db"
 	"go.skia.org/infra/task_scheduler/go/db/firestore"
 	"golang.org/x/oauth2/google"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -44,12 +45,13 @@ const (
 )
 
 type TaskDetailsClient struct {
-	swarm           swarmingv2.SwarmingV2Client
-	swarmHttpClient *http.Client
-	td              td_db.DB
-	tdLogs          logs.LogsManager
-	ts              ts_db.DBCloser
-	logdog          LogDogClient
+	swarm          swarmingv2.SwarmingV2Client
+	swarmClientsMu sync.RWMutex
+	swarmClients   map[string]swarmingv2.SwarmingV2Client
+	td             td_db.DB
+	tdLogs         logs.LogsManager
+	ts             ts_db.TaskReader
+	logdog         LogDogClient
 }
 
 func NewClient(ctx context.Context, btProject, btInstance, firestoreInstance, swarmingServer string) (*TaskDetailsClient, error) {
@@ -71,17 +73,48 @@ func NewClient(ctx context.Context, btProject, btInstance, firestoreInstance, sw
 		return nil, skerr.Wrap(err)
 	}
 
-	swarmHttpClient := httputils.DefaultClientConfig().WithTokenSource(ts).With2xxOnly().Client()
-	swarm := swarmingv2.NewDefaultClient(swarmHttpClient, swarmingServer)
+	swarm, err := swarmingv2.NewDefaultClient(ctx, swarmingServer)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
 
 	return &TaskDetailsClient{
-		swarm:           swarm,
-		swarmHttpClient: swarmHttpClient,
-		td:              tdDB,
-		tdLogs:          tdLogs,
-		ts:              tsDB,
-		logdog:          NewLogDogClient(ts),
+		swarm: swarm,
+		swarmClients: map[string]swarmingv2.SwarmingV2Client{
+			swarmingServer: swarm,
+		},
+		td:     tdDB,
+		tdLogs: tdLogs,
+		ts:     tsDB,
+		logdog: NewLogDogClient(ts),
 	}, nil
+}
+
+func (c *TaskDetailsClient) swarmingClient(executor string) (swarmingv2.SwarmingV2Client, error) {
+	if executor == "" {
+		return c.swarm, nil
+	}
+	c.swarmClientsMu.RLock()
+	swarm, ok := c.swarmClients[executor]
+	c.swarmClientsMu.RUnlock()
+	if ok {
+		return swarm, nil
+	}
+
+	c.swarmClientsMu.Lock()
+	defer c.swarmClientsMu.Unlock()
+	if swarm, ok := c.swarmClients[executor]; ok {
+		return swarm, nil
+	}
+	// Use context.Background() rather than a request context because
+	// google.DefaultTokenSource binds the context to future token refreshes for
+	// the cached client's lifetime.
+	swarm, err := swarmingv2.NewDefaultClient(context.Background(), executor)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	c.swarmClients[executor] = swarm
+	return swarm, nil
 }
 
 func (c *TaskDetailsClient) GetTaskStepsHandler(ctx context.Context, req mcp.CallToolRequest) (fmt.Stringer, error) {
@@ -115,9 +148,9 @@ func (c *TaskDetailsClient) GetTaskStepsHandler(ctx context.Context, req mcp.Cal
 	if task == nil {
 		return nil, skerr.Fmt("No such task with ID %s", taskID)
 	}
-	swarm := c.swarm
-	if task.TaskExecutor != "" {
-		swarm = swarmingv2.NewDefaultClient(c.swarmHttpClient, task.TaskExecutor)
+	swarm, err := c.swarmingClient(task.TaskExecutor)
+	if err != nil {
+		return nil, skerr.Wrap(err)
 	}
 	swarmTask, err := swarm.GetResult(ctx, &apipb.TaskIdWithPerfRequest{TaskId: task.SwarmingTaskId})
 	if err != nil {
@@ -142,7 +175,7 @@ func (c *TaskDetailsClient) GetTaskStepsHandler(ctx context.Context, req mcp.Cal
 	// If we couldn't find recipe steps, just return the Swarming task logs.
 	swarmOutput, err := swarm.GetStdout(ctx, &apipb.TaskIdWithOffsetRequest{TaskId: task.SwarmingTaskId})
 	if err != nil {
-		if !strings.Contains(err.Error(), "404 page not found") {
+		if status.Code(err) != codes.NotFound && !strings.Contains(err.Error(), "404 page not found") {
 			return nil, skerr.Wrap(err)
 		}
 	} else {

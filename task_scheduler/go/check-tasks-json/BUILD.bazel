@@ -6,13 +6,10 @@ go_library(
     importpath = "go.skia.org/infra/task_scheduler/go/check-tasks-json",
     visibility = ["//visibility:private"],
     deps = [
-        "//go/auth",
-        "//go/httputils",
         "//go/sklog",
         "//go/swarming/v2:swarming",
         "//task_scheduler/go/orphaned_tasks_machines",
         "//task_scheduler/go/specs",
-        "@org_golang_x_oauth2//google",
     ],
 )
 

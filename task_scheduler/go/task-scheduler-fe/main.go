@@ -452,14 +452,13 @@ func main() {
 		}
 	})
 
-	// Initialize HTTP client.
-	cfg := httputils.DefaultClientConfig().WithTokenSource(tokenSource).WithDialTimeout(time.Minute).With2xxOnly()
-	httpClient := cfg.Client()
-
 	// Create the task executors.
 	var taskExecs types.TaskExecutors
 	for _, swarmingServer := range *swarmingServers {
-		swarmClient := swarmingv2.NewDefaultClient(httpClient, swarmingServer.Name)
+		swarmClient, err := swarmingv2.NewDefaultClient(ctx, swarmingServer.Name)
+		if err != nil {
+			sklog.Fatalf("Failed to create Swarming client for %s: %s", swarmingServer.Name, err)
+		}
 		swarmingTaskExec := swarming_task_execution_v2.NewSwarmingV2TaskExecutor(swarmClient, swarmingServer.Name, "unused-rbe-instance", "unused-pubsub-topic", swarmingServer.Realm, swarmingServer.Pools)
 		taskExecs = append(taskExecs, swarmingTaskExec)
 	}

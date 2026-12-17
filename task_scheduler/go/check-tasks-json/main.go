@@ -13,13 +13,10 @@ import (
 	"os"
 	"strings"
 
-	"go.skia.org/infra/go/auth"
-	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/sklog"
 	swarmingv2 "go.skia.org/infra/go/swarming/v2"
 	"go.skia.org/infra/task_scheduler/go/orphaned_tasks_machines"
 	"go.skia.org/infra/task_scheduler/go/specs"
-	"golang.org/x/oauth2/google"
 )
 
 var (
@@ -30,12 +27,10 @@ var (
 func main() {
 	ctx := context.Background()
 	flag.Parse()
-	ts, err := google.DefaultTokenSource(ctx, auth.ScopeUserinfoEmail)
+	swarm, err := swarmingv2.NewDefaultClient(ctx, *swarmingServer)
 	if err != nil {
 		sklog.Fatal(err)
 	}
-	c := httputils.DefaultClientConfig().WithTokenSource(ts).Client()
-	swarm := swarmingv2.NewDefaultClient(c, *swarmingServer)
 
 	var tasksCfg *specs.TasksCfg
 	if *tasksJSONFile != "" {

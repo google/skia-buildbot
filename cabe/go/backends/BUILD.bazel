@@ -12,11 +12,8 @@ go_library(
     importpath = "go.skia.org/infra/cabe/go/backends",
     visibility = ["//visibility:public"],
     deps = [
-        "//go/auth",
-        "//go/httputils",
         "//go/skerr",
         "//go/sklog",
-        "//go/swarming",
         "//go/swarming/v2:swarming",
         "//perf/go/perfresults",
         "@com_github_bazelbuild_remote_apis//build/bazel/remote/execution/v2:remote_execution_go_proto",

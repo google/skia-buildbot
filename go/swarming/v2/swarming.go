@@ -8,7 +8,6 @@ package swarmingv2
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,9 +20,12 @@ import (
 	apigrpcpb "go.chromium.org/luci/swarming/proto/api_v2/grpcpb"
 	"go.skia.org/infra/go/cas/rbe"
 	"go.skia.org/infra/go/cipd"
+	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/swarming"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 // SwarmingV2Client wraps a Swarming BotsClient and TasksClient.
@@ -47,10 +49,9 @@ func NewClient(prpcClient *prpc.Client) *WrappedClient {
 	}
 }
 
-// DefaultPRPCClient returns a prpc.Client using default settings.
-func DefaultPRPCClient(httpClient *http.Client, swarmingServer string) *prpc.Client {
+func defaultPRPCClient(ts oauth2.TokenSource, swarmingServer string) *prpc.Client {
 	return &prpc.Client{
-		C:    httpClient,
+		C:    httputils.DefaultClientConfig().WithTokenSource(ts).WithoutRetries().Client(),
 		Host: swarmingServer,
 		Options: &prpc.Options{
 			Retry: func() retry.Iterator {
@@ -70,10 +71,23 @@ func DefaultPRPCClient(httpClient *http.Client, swarmingServer string) *prpc.Cli
 	}
 }
 
+// DefaultPRPCClient returns a prpc.Client using default settings.
+func DefaultPRPCClient(ctx context.Context, swarmingServer string) (*prpc.Client, error) {
+	ts, err := google.DefaultTokenSource(ctx, swarming.AUTH_SCOPE)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	return defaultPRPCClient(ts, swarmingServer), nil
+}
+
 // NewDefaultClient returns a SwarmingV2Client implementation using default
 // PRPC client settings.
-func NewDefaultClient(httpClient *http.Client, swarmingServer string) *WrappedClient {
-	return NewClient(DefaultPRPCClient(httpClient, swarmingServer))
+func NewDefaultClient(ctx context.Context, swarmingServer string) (*WrappedClient, error) {
+	prpcClient, err := DefaultPRPCClient(ctx, swarmingServer)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	return NewClient(prpcClient), nil
 }
 
 // Assert that WrappedClient implements SwarmingV2Client.

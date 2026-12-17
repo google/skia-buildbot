@@ -9,7 +9,6 @@ go_library(
         "//go/cas/rbe",
         "//go/cipd",
         "//go/common",
-        "//go/httputils",
         "//go/skerr",
         "//go/sklog",
         "//go/swarming",

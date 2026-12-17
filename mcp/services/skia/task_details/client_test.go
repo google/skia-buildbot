@@ -6,6 +6,7 @@
 package task_details
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -14,11 +15,19 @@ import (
 	"go.chromium.org/luci/logdog/api/logpb"
 	"go.chromium.org/luci/logdog/common/types"
 	annopb "go.chromium.org/luci/luciexe/legacy/annotee/proto"
+	apipb "go.chromium.org/luci/swarming/proto/api_v2"
+	swarmingv2 "go.skia.org/infra/go/swarming/v2"
+	swarming_mocks "go.skia.org/infra/go/swarming/v2/mocks"
 	"go.skia.org/infra/mcp/services/skia/task_details/mocks"
+	td_mocks "go.skia.org/infra/task_driver/go/db/mocks"
 	"go.skia.org/infra/task_driver/go/display"
 	"go.skia.org/infra/task_driver/go/logs"
 	logs_mocks "go.skia.org/infra/task_driver/go/logs/mocks"
 	"go.skia.org/infra/task_driver/go/td"
+	ts_mocks "go.skia.org/infra/task_scheduler/go/mocks"
+	ts_types "go.skia.org/infra/task_scheduler/go/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -415,4 +424,136 @@ func TestGetTaskDriverLogsHandler(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+}
+
+func TestSwarmingClient_ReusesCachedClients(t *testing.T) {
+	defaultSwarm := swarming_mocks.NewSwarmingV2Client(t)
+	otherSwarm := swarming_mocks.NewSwarmingV2Client(t)
+	client := &TaskDetailsClient{
+		swarm: defaultSwarm,
+		swarmClients: map[string]swarmingv2.SwarmingV2Client{
+			"chromium-swarm.appspot.com":  defaultSwarm,
+			"chrome-swarming.appspot.com": otherSwarm,
+		},
+	}
+
+	got, err := client.swarmingClient("")
+	require.NoError(t, err)
+	require.Same(t, defaultSwarm, got)
+
+	got, err = client.swarmingClient("chromium-swarm.appspot.com")
+	require.NoError(t, err)
+	require.Same(t, defaultSwarm, got)
+
+	got, err = client.swarmingClient("chrome-swarming.appspot.com")
+	require.NoError(t, err)
+	require.Same(t, otherSwarm, got)
+}
+
+func TestGetTaskStepsHandler_SwarmingFallback(t *testing.T) {
+	req := mcp.CallToolRequest{
+		Params: mcp.CallToolParams{
+			Arguments: map[string]interface{}{
+				argTaskID: "task-1",
+			},
+		},
+	}
+
+	t.Run("GetStdout NotFound returns no log output", func(t *testing.T) {
+		ctx := t.Context()
+		tdDB := td_mocks.NewDB(t)
+		tsDB := ts_mocks.NewRemoteDB(t)
+		logdog := mocks.NewLogDogClient(t)
+		swarm := swarming_mocks.NewSwarmingV2Client(t)
+
+		tdDB.On("GetTaskDriver", ctx, "task-1").Return(nil, nil).Once()
+		tsDB.On("GetTaskById", ctx, "task-1").Return(&ts_types.Task{
+			Id:             "task-1",
+			SwarmingTaskId: "6fefa7b661a49f10",
+			SwarmingBotId:  "bot-1",
+		}, nil).Once()
+		swarm.On("GetResult", ctx, &apipb.TaskIdWithPerfRequest{TaskId: "6fefa7b661a49f10"}).Return(&apipb.TaskResultResponse{
+			State: apipb.TaskState_COMPLETED,
+		}, nil).Once()
+		logdog.On("GetBuildSteps", ctx, LogDogProject, "6fefa7b661a49f11").Return(nil, false, errors.New("coordinator: no access")).Once()
+		swarm.On("GetStdout", ctx, &apipb.TaskIdWithOffsetRequest{TaskId: "6fefa7b661a49f10"}).Return(nil, status.Error(codes.NotFound, "no stdout")).Once()
+
+		client := &TaskDetailsClient{
+			swarm:  swarm,
+			td:     tdDB,
+			ts:     tsDB,
+			logdog: logdog,
+		}
+		res, err := client.GetTaskStepsHandler(ctx, req)
+		require.NoError(t, err)
+		got := res.(*GetTaskStepsResult)
+		require.Equal(t, "COMPLETED", got.SwarmingTaskState)
+		require.Equal(t, "(no log output)", got.SwarmingTaskLogs)
+	})
+
+	t.Run("GetStdout Internal error propagates", func(t *testing.T) {
+		ctx := t.Context()
+		tdDB := td_mocks.NewDB(t)
+		tsDB := ts_mocks.NewRemoteDB(t)
+		logdog := mocks.NewLogDogClient(t)
+		swarm := swarming_mocks.NewSwarmingV2Client(t)
+
+		tdDB.On("GetTaskDriver", ctx, "task-1").Return(nil, nil).Once()
+		tsDB.On("GetTaskById", ctx, "task-1").Return(&ts_types.Task{
+			Id:             "task-1",
+			SwarmingTaskId: "6fefa7b661a49f10",
+		}, nil).Once()
+		swarm.On("GetResult", ctx, &apipb.TaskIdWithPerfRequest{TaskId: "6fefa7b661a49f10"}).Return(&apipb.TaskResultResponse{
+			State: apipb.TaskState_COMPLETED,
+		}, nil).Once()
+		logdog.On("GetBuildSteps", ctx, LogDogProject, "6fefa7b661a49f11").Return(nil, false, errors.New("coordinator: no access")).Once()
+		swarm.On("GetStdout", ctx, &apipb.TaskIdWithOffsetRequest{TaskId: "6fefa7b661a49f10"}).Return(nil, status.Error(codes.Internal, "swarming error")).Once()
+
+		client := &TaskDetailsClient{
+			swarm:  swarm,
+			td:     tdDB,
+			ts:     tsDB,
+			logdog: logdog,
+		}
+		_, err := client.GetTaskStepsHandler(ctx, req)
+		require.Error(t, err)
+		require.Equal(t, codes.Internal, status.Code(err))
+	})
+
+	t.Run("TaskExecutor routes to executor client", func(t *testing.T) {
+		ctx := t.Context()
+		tdDB := td_mocks.NewDB(t)
+		tsDB := ts_mocks.NewRemoteDB(t)
+		logdog := mocks.NewLogDogClient(t)
+		defaultSwarm := swarming_mocks.NewSwarmingV2Client(t)
+		execSwarm := swarming_mocks.NewSwarmingV2Client(t)
+
+		tdDB.On("GetTaskDriver", ctx, "task-1").Return(nil, nil).Once()
+		tsDB.On("GetTaskById", ctx, "task-1").Return(&ts_types.Task{
+			Id:             "task-1",
+			SwarmingTaskId: "6fefa7b661a49f10",
+			TaskExecutor:   "chrome-swarming.appspot.com",
+		}, nil).Once()
+		execSwarm.On("GetResult", ctx, &apipb.TaskIdWithPerfRequest{TaskId: "6fefa7b661a49f10"}).Return(&apipb.TaskResultResponse{
+			State: apipb.TaskState_COMPLETED,
+		}, nil).Once()
+		logdog.On("GetBuildSteps", ctx, LogDogProject, "6fefa7b661a49f11").Return(nil, false, errors.New("coordinator: no access")).Once()
+		execSwarm.On("GetStdout", ctx, &apipb.TaskIdWithOffsetRequest{TaskId: "6fefa7b661a49f10"}).Return(&apipb.TaskOutputResponse{
+			Output: []byte("task output"),
+		}, nil).Once()
+
+		client := &TaskDetailsClient{
+			swarm: defaultSwarm,
+			swarmClients: map[string]swarmingv2.SwarmingV2Client{
+				"chrome-swarming.appspot.com": execSwarm,
+			},
+			td:     tdDB,
+			ts:     tsDB,
+			logdog: logdog,
+		}
+		res, err := client.GetTaskStepsHandler(ctx, req)
+		require.NoError(t, err)
+		got := res.(*GetTaskStepsResult)
+		require.Equal(t, "task output", got.SwarmingTaskLogs)
+	})
 }

@@ -138,7 +138,10 @@ func main() {
 	// Data generation goroutines.
 
 	// Swarming bots.
-	swarmClient := swarmingv2.NewDefaultClient(httpClient, *swarmingServer)
+	swarmClient, err := swarmingv2.NewDefaultClient(ctx, *swarmingServer)
+	if err != nil {
+		sklog.Fatal(err)
+	}
 	swarming_metrics.StartSwarmingBotMetrics(ctx, *swarmingServer, *swarmingPools, swarmClient, metrics2.GetDefaultClient())
 
 	// Swarming tasks.

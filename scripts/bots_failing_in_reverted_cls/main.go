@@ -23,11 +23,9 @@ import (
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/git"
-	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/swarming"
 	swarmingv2 "go.skia.org/infra/go/swarming/v2"
-	"golang.org/x/oauth2/google"
 )
 
 var (
@@ -64,12 +62,10 @@ func main() {
 	ctx := context.Background()
 
 	gd := git.CheckoutDir(*repo)
-	ts, err := google.DefaultTokenSource(ctx, swarming.AUTH_SCOPE)
+	swarmApi, err := swarmingv2.NewDefaultClient(ctx, swarming.SWARMING_SERVER)
 	if err != nil {
 		sklog.Fatal(err)
 	}
-	httpClient := httputils.DefaultClientConfig().WithTokenSource(ts).With2xxOnly().Client()
-	swarmApi := swarmingv2.NewDefaultClient(httpClient, swarming.SWARMING_SERVER)
 
 	// Get all the commits since *since with one line per commit.
 	output, err := gd.Git(ctx, "log", "--format=oneline", fmt.Sprintf("--since=%s", *since))

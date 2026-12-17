@@ -10,13 +10,9 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"go.skia.org/infra/go/auth"
-	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	swarmingv2 "go.skia.org/infra/go/swarming/v2"
 	"go.skia.org/infra/pinpoint/go/bot_configs"
-
-	"golang.org/x/oauth2/google"
 
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 )
@@ -59,12 +55,10 @@ type SwarmingClientImpl struct {
 }
 
 func NewSwarmingClient(ctx context.Context, server string) (*SwarmingClientImpl, error) {
-	httpClientTokenSource, err := google.DefaultTokenSource(ctx, auth.ScopeReadOnly)
+	sc, err := swarmingv2.NewDefaultClient(ctx, server)
 	if err != nil {
-		return nil, skerr.Wrapf(err, "Problem setting up default token source")
+		return nil, skerr.Wrapf(err, "Failed to create Swarming client")
 	}
-	c := httputils.DefaultClientConfig().WithTokenSource(httpClientTokenSource).With2xxOnly().Client()
-	sc := swarmingv2.NewDefaultClient(c, server)
 	return &SwarmingClientImpl{
 		SwarmingV2Client: sc,
 	}, nil

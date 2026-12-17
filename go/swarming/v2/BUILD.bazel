@@ -9,6 +9,7 @@ go_library(
     deps = [
         "//go/cas/rbe",
         "//go/cipd",
+        "//go/httputils",
         "//go/skerr",
         "//go/sklog",
         "//go/swarming",
@@ -17,6 +18,8 @@ go_library(
         "@org_chromium_go_luci//grpc/prpc",
         "@org_chromium_go_luci//swarming/proto/api_v2",
         "@org_chromium_go_luci//swarming/proto/api_v2/grpcpb",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
     ],
 )
 
@@ -26,6 +29,11 @@ go_test(
     embed = [":swarming"],
     deps = [
         "@com_github_stretchr_testify//require",
+        "@org_chromium_go_luci//grpc/prpc",
         "@org_chromium_go_luci//swarming/proto/api_v2",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

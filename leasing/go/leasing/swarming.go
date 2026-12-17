@@ -20,7 +20,6 @@ import (
 
 	"go.skia.org/infra/go/cas"
 	"go.skia.org/infra/go/cas/rbe"
-	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/swarming"
 	swarmingv2 "go.skia.org/infra/go/swarming/v2"
@@ -98,14 +97,17 @@ func SwarmingInit(ctx context.Context) error {
 		return skerr.Wrapf(err, "Failed to create RBE client")
 	}
 
-	// Authenticated HTTP client.
-	httpClient := httputils.DefaultClientConfig().WithTokenSource(ts).With2xxOnly().Client()
-
 	// Public Swarming API client.
-	swarmingClientPublic = swarmingv2.NewDefaultClient(httpClient, swarming.SWARMING_SERVER)
+	swarmingClientPublic, err = swarmingv2.NewDefaultClient(ctx, swarming.SWARMING_SERVER)
+	if err != nil {
+		return skerr.Wrapf(err, "Failed to create public Swarming client")
+	}
 
 	// Private Swarming API client.
-	swarmingClientPrivate = swarmingv2.NewDefaultClient(httpClient, swarming.SWARMING_SERVER_PRIVATE)
+	swarmingClientPrivate, err = swarmingv2.NewDefaultClient(ctx, swarming.SWARMING_SERVER_PRIVATE)
+	if err != nil {
+		return skerr.Wrapf(err, "Failed to create private Swarming client")
+	}
 
 	return nil
 }

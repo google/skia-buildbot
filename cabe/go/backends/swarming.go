@@ -7,15 +7,10 @@ package backends
 
 import (
 	"context"
-	"net/http"
 
 	"go.opencensus.io/plugin/ochttp"
-	"go.skia.org/infra/go/auth"
-	"go.skia.org/infra/go/httputils"
-	"go.skia.org/infra/go/sklog"
-	"go.skia.org/infra/go/swarming"
+	"go.skia.org/infra/go/skerr"
 	swarmingv2 "go.skia.org/infra/go/swarming/v2"
-	"golang.org/x/oauth2/google"
 )
 
 const (
@@ -23,17 +18,12 @@ const (
 )
 
 func DialSwarming(ctx context.Context) (swarmingv2.SwarmingV2Client, error) {
-	// Create authenticated HTTP client.
-	httpClientTokenSource, err := google.DefaultTokenSource(ctx, auth.ScopeReadOnly, swarming.AUTH_SCOPE)
+	prpcClient, err := swarmingv2.DefaultPRPCClient(ctx, swarmingServiceAddress)
 	if err != nil {
-		sklog.Fatalf("Problem setting up default token source: %s", err)
+		return nil, skerr.Wrap(err)
 	}
-
-	client := httputils.DefaultClientConfig().WithTokenSource(httpClientTokenSource).With2xxOnly().Client()
-	tracedClient := &http.Client{Transport: &ochttp.Transport{
-		Base: client.Transport,
-	}}
-
-	ret := swarmingv2.NewDefaultClient(tracedClient, swarmingServiceAddress)
-	return ret, nil
+	prpcClient.C.Transport = &ochttp.Transport{
+		Base: prpcClient.C.Transport,
+	}
+	return swarmingv2.NewClient(prpcClient), nil
 }

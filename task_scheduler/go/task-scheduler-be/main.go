@@ -109,9 +109,6 @@ func main() {
 		sklog.Fatalf("Failed to create RBE-CAS client: %s", err)
 	}
 
-	// Authenticated HTTP client.
-	httpClient := httputils.DefaultClientConfig().WithTokenSource(tokenSource).With2xxOnly().Client()
-
 	// Initialize the database.
 	tsDb, err := firestore.NewDBWithParams(ctx, firestore.FIRESTORE_PROJECT, *firestoreInstance, tokenSource)
 	if err != nil {
@@ -163,14 +160,17 @@ func main() {
 	// Create the task executors.
 	var taskExecs types.TaskExecutors
 	for _, swarmingServer := range *swarmingServers {
-		swarmClient := swarmingv2.NewDefaultClient(httpClient, swarmingServer.Name)
+		swarmClient, err := swarmingv2.NewDefaultClient(ctx, swarmingServer.Name)
+		if err != nil {
+			sklog.Fatalf("Failed to create Swarming client for %s: %s", swarmingServer.Name, err)
+		}
 		swarmingTaskExec := swarming_task_execution_v2.NewSwarmingV2TaskExecutor(swarmClient, swarmingServer.Name, *rbeInstance, *pubsubTopicName, swarmingServer.Realm, swarmingServer.Pools)
 		taskExecs = append(taskExecs, swarmingTaskExec)
 	}
 
 	// Create and start the task scheduler.
 	sklog.Infof("Creating task scheduler.")
-	ts, err := scheduling.NewTaskScheduler(ctx, tsDb, skipTasks, period, *commitWindow, repos, cas, *rbeInstance, taskExecs, httpClient, *scoreDecay24Hr, *pubsubTopicName, taskCfgCache, tokenSource, diagClient, diagInstance, scheduling.BusyBotsDebugLog(*debugBusyBots))
+	ts, err := scheduling.NewTaskScheduler(ctx, tsDb, skipTasks, period, *commitWindow, repos, cas, *rbeInstance, taskExecs, nil, *scoreDecay24Hr, *pubsubTopicName, taskCfgCache, tokenSource, diagClient, diagInstance, scheduling.BusyBotsDebugLog(*debugBusyBots))
 	if err != nil {
 		sklog.Fatal(err)
 	}

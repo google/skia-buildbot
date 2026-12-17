@@ -251,7 +251,10 @@ func New(ctx context.Context, swarmingURL string) (*Cache, error) {
 	if err != nil {
 		return nil, skerr.Wrap(err)
 	}
-	swarmClient := swarmingv2.NewDefaultClient(client, u.Host)
+	swarmClient, err := swarmingv2.NewDefaultClient(ctx, u.Host)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
 	return &Cache{
 		swarmClient: swarmClient,
 		repo:        gitilesRepo,

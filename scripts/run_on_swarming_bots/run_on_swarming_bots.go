@@ -25,7 +25,6 @@ import (
 	"go.skia.org/infra/go/cas/rbe"
 	"go.skia.org/infra/go/cipd"
 	"go.skia.org/infra/go/common"
-	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/swarming"
@@ -96,15 +95,17 @@ func main() {
 		swarmingServer = swarming.SWARMING_SERVER_DEV
 	}
 
-	// Authenticated HTTP client.
+	// Token source for CAS.
 	ts, err := google.DefaultTokenSource(ctx, swarming.AUTH_SCOPE)
 	if err != nil {
 		sklog.Fatal(err)
 	}
-	httpClient := httputils.DefaultClientConfig().WithTokenSource(ts).With2xxOnly().Client()
 
 	// Swarming API client.
-	swarmApi := swarmingv2.NewDefaultClient(httpClient, swarmingServer)
+	swarmApi, err := swarmingv2.NewDefaultClient(ctx, swarmingServer)
+	if err != nil {
+		sklog.Fatal(err)
+	}
 
 	// Are we re-running a previous set of tasks?
 	if *rerun != "" {
