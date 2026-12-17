@@ -6,7 +6,9 @@
 package internal
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -304,4 +306,44 @@ func TestRunBenchmark_GivenBenchmarkFailureAndCasError_ShouldReturnNilCas(t *tes
 		CAS:    nil,
 	}, *result)
 	env.AssertExpectations(t)
+}
+
+func TestPendingPollInterval_DoublesUpToMax(t *testing.T) {
+	assert.Equal(t, 15*time.Second, pendingPollInterval(0))
+	assert.Equal(t, 30*time.Second, pendingPollInterval(1))
+	assert.Equal(t, 60*time.Second, pendingPollInterval(2))
+	assert.Equal(t, 60*time.Second, pendingPollInterval(1000))
+}
+
+func TestPendingPollInterval_LongestWait_StaysUnderHeartbeatTimeout(t *testing.T) {
+	// WaitTaskPendingActivity only heartbeats between polls.
+	longestWait := pendingPollMaxInterval + pendingPollMaxInterval/10
+	assert.Less(t, longestWait, runBenchmarkPendingActivityOption.HeartbeatTimeout)
+}
+
+func TestWithJitter_StaysWithinTenPercent(t *testing.T) {
+	for i := 0; i < 1000; i++ {
+		d := withJitter(time.Minute)
+		assert.GreaterOrEqual(t, d, 54*time.Second)
+		assert.LessOrEqual(t, d, 66*time.Second)
+	}
+}
+
+func TestSleepCtx_ContextCanceled_ReturnsEarly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now()
+	err := sleepCtx(ctx, time.Hour)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func TestSleepCtx_ContextActive_WaitsFullDuration(t *testing.T) {
+	start := time.Now()
+	err := sleepCtx(context.Background(), 10*time.Millisecond)
+
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, time.Since(start), 10*time.Millisecond)
 }

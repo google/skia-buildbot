@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
@@ -23,6 +24,49 @@ import (
 )
 
 const maxRetry = 3
+
+const (
+	// pendingPollInitialInterval is the first wait between status polls of a
+	// PENDING Swarming task. The wait doubles after each poll, up to
+	// pendingPollMaxInterval.
+	pendingPollInitialInterval = 15 * time.Second
+	// pendingPollMaxInterval caps the wait between status polls of a PENDING
+	// task. Tasks can stay PENDING for hours when a job queues far more
+	// iterations than the pool has bots (e.g. 150 CBB iterations on 5 Macs), and
+	// polling each one every 15s added up to ~30 QPS against Swarming
+	// (b/590518113). The activity only heartbeats between polls, so keep this
+	// well below the HeartbeatTimeout in runBenchmarkPendingActivityOption.
+	pendingPollMaxInterval = 60 * time.Second
+)
+
+// pendingPollInterval returns how long to wait after the nth (0-based) status
+// poll of a PENDING task.
+func pendingPollInterval(n int) time.Duration {
+	d := pendingPollInitialInterval
+	for i := 0; i < n && d < pendingPollMaxInterval; i++ {
+		d *= 2
+	}
+	return min(d, pendingPollMaxInterval)
+}
+
+// withJitter randomly adjusts d by up to ±10%, so tasks that were scheduled
+// together don't poll Swarming in lockstep.
+func withJitter(d time.Duration) time.Duration {
+	//nolint:gosec // Jitter doesn't need a cryptographically secure random source.
+	return d + time.Duration((rand.Float64()*0.2-0.1)*float64(d))
+}
+
+// sleepCtx waits for d, or returns ctx's error early if ctx is done first.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return skerr.Wrap(ctx.Err())
+	case <-t.C:
+		return nil
+	}
+}
 
 // RunBenchmarkParams are the Temporal Workflow params
 // for the RunBenchmarkWorkflow.
@@ -402,7 +446,7 @@ func (rba *RunBenchmarkActivity) WaitTaskPendingActivity(ctx context.Context, ta
 
 	activity.RecordHeartbeat(ctx, "begin pending run_benchmark task polling")
 	failureRetries := 5
-	for {
+	for polls := 0; ; polls++ {
 		select {
 		case <-ctx.Done():
 			return "", skerr.Wrap(ctx.Err())
@@ -418,7 +462,9 @@ func (rba *RunBenchmarkActivity) WaitTaskPendingActivity(ctx context.Context, ta
 			} else if !state.IsTaskPending() {
 				return state, nil
 			}
-			time.Sleep(15 * time.Second)
+			if err := sleepCtx(ctx, withJitter(pendingPollInterval(polls))); err != nil {
+				return "", err
+			}
 			activity.RecordHeartbeat(ctx, fmt.Sprintf("waiting on test %v with state %s", taskID, state))
 		}
 	}
@@ -454,7 +500,9 @@ func (rba *RunBenchmarkActivity) WaitTaskFinishedActivity(ctx context.Context, t
 			if state.IsTaskFinished() {
 				return state, nil
 			}
-			time.Sleep(15 * time.Second)
+			if err := sleepCtx(ctx, 15*time.Second); err != nil {
+				return "", err
+			}
 			activity.RecordHeartbeat(ctx, fmt.Sprintf("waiting on test %v with state %s", taskID, state))
 		}
 	}
