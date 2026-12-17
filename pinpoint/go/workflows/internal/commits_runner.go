@@ -68,6 +68,12 @@ type SingleCommitRunnerParams struct {
 	// We need this attribute to record the finished number of iterations
 	// Note: This field is only used in bisect
 	FinishedIteration int32
+
+	// MaxConcurrentRuns caps how many benchmark runs (RunBenchmark child
+	// workflows) are in flight at once. Zero means no cap. Runs over the cap wait
+	// in this workflow instead of sitting PENDING in Swarming, where each one is
+	// polled for status (b/590518113).
+	MaxConcurrentRuns int32
 }
 
 // CommitRun stores benchmark tests runs for a single commit
@@ -235,6 +241,12 @@ func SingleCommitRunner(ctx workflow.Context, sc *SingleCommitRunnerParams) (*Co
 
 	ctx = workflow.WithChildOptions(ctx, runBenchmarkWorkflowOptions)
 	ctx = workflow.WithActivityOptions(ctx, regularActivityOptions)
+	// A nil semaphore means no cap. Executions started before MaxConcurrentRuns
+	// existed decode it as 0, so they replay exactly as before.
+	var sem workflow.Semaphore
+	if sc.MaxConcurrentRuns > 0 {
+		sem = workflow.NewSemaphore(ctx, int64(sc.MaxConcurrentRuns))
+	}
 	for i := int32(0); i < sc.Iterations; i++ {
 		// We need to make a copy of i since the following is a closure. By making a
 		// copy every closure will point to it's own copy of i rather than pointing to
@@ -242,6 +254,13 @@ func SingleCommitRunner(ctx workflow.Context, sc *SingleCommitRunnerParams) (*Co
 		iteration := i
 		workflow.Go(ctx, func(gCtx workflow.Context) {
 			defer wg.Done()
+			if sem != nil {
+				if err := sem.Acquire(gCtx, 1); err != nil {
+					ec.Send(gCtx, skerr.Wrap(err))
+					return
+				}
+				defer sem.Release(1)
+			}
 
 			botDimensions := getBotDimension(sc.FinishedIteration, iteration, sc.BotIds)
 			tr, err := runBenchmark(gCtx, sc.CombinedCommit, b.CAS, sc, botDimensions, iteration)

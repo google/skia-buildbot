@@ -79,24 +79,33 @@ type BenchmarkRunConfig struct {
 	Iterations int32
 }
 
+// cbbMaxConcurrentRuns caps how many runs of one CBB benchmark are in flight at
+// once (see SingleCommitRunnerParams.MaxConcurrentRuns). It's at least twice the
+// device count of every CBB pool, so each bot always has a queued task to pick
+// up. The exception is Pixel 10, where every iteration fits under the cap anyway.
+const cbbMaxConcurrentRuns = 30
+
 func validateParameters(cbb *CbbRunnerParams) error {
 	switch cbb.Browser {
 	case "chrome", "edge":
 		if cbb.Channel != "stable" && cbb.Channel != "dev" {
 			return skerr.Fmt(
 				"Unrecognized browser channel %s, %s only supports stable and dev",
-				cbb.Channel, cbb.Browser)
+				cbb.Channel, cbb.Browser,
+			)
 		}
 	case "safari":
 		if cbb.Channel != "stable" && cbb.Channel != "technology-preview" {
 			return skerr.Fmt(
 				"Unrecognized browser channel %s, %s only supports stable and technology-preview",
-				cbb.Channel, cbb.Browser)
+				cbb.Channel, cbb.Browser,
+			)
 		}
 	default:
 		return skerr.Fmt(
 			"Unrecognized browser %s, only chrome, safari, and edge are supported",
-			cbb.Browser)
+			cbb.Browser,
+		)
 	}
 	return nil
 }
@@ -304,7 +313,8 @@ func CbbRunnerWorkflow(ctx workflow.Context, cbb *CbbRunnerParams) (map[string]*
 			if !cbb.SkipFinch {
 				extra_args = append(
 					extra_args,
-					"--variations-test-seed-path=../../components/variations/test_data/cipd/single_group_per_study_prefer_existing_behavior/seed.json")
+					"--variations-test-seed-path=../../components/variations/test_data/cipd/single_group_per_study_prefer_existing_behavior/seed.json",
+				)
 			}
 		case "dev":
 			if cbb.SkipFinch {
@@ -328,13 +338,14 @@ func CbbRunnerWorkflow(ctx workflow.Context, cbb *CbbRunnerParams) (map[string]*
 		jobIds[b.Benchmark] = jobId
 
 		p := &SingleCommitRunnerParams{
-			PinpointJobID:  jobId,
-			BotConfig:      cbb.BotConfig,
-			Benchmark:      b.Benchmark,
-			Story:          "default",
-			CombinedCommit: cbb.Commit,
-			Iterations:     b.Iterations,
-			ExtraArgs:      extra_args,
+			PinpointJobID:     jobId,
+			BotConfig:         cbb.BotConfig,
+			Benchmark:         b.Benchmark,
+			Story:             "default",
+			CombinedCommit:    cbb.Commit,
+			Iterations:        b.Iterations,
+			ExtraArgs:         extra_args,
+			MaxConcurrentRuns: cbbMaxConcurrentRuns,
 		}
 
 		if !strings.HasSuffix(p.Benchmark, ".crossbench") {
@@ -363,7 +374,8 @@ func CbbRunnerWorkflow(ctx workflow.Context, cbb *CbbRunnerParams) (map[string]*
 		if successRate < requiredSuccessRate {
 			errs = append(errs, skerr.Fmt(
 				"Benchmark %s on %s only had success rate of %.0f%%, rejecting the results",
-				b.Benchmark, cbb.BotConfig, successRate*100))
+				b.Benchmark, cbb.BotConfig, successRate*100,
+			))
 			continue
 		}
 
@@ -371,7 +383,7 @@ func CbbRunnerWorkflow(ctx workflow.Context, cbb *CbbRunnerParams) (map[string]*
 		results[b.Benchmark] = r
 
 		if cbb.Bucket != "" {
-			var swc StringWriterCloser = StringWriterCloser{
+			swc := StringWriterCloser{
 				builder: new(strings.Builder),
 			}
 			if err := r.Write(swc); err != nil {
@@ -381,7 +393,8 @@ func CbbRunnerWorkflow(ctx workflow.Context, cbb *CbbRunnerParams) (map[string]*
 
 			var gsPath string
 			if err := workflow.ExecuteActivity(
-				ctx, UploadCbbResultsActivity, startTime, cbb, p.Benchmark, swc.builder.String()).Get(ctx, &gsPath); err != nil {
+				ctx, UploadCbbResultsActivity, startTime, cbb, p.Benchmark, swc.builder.String(),
+			).Get(ctx, &gsPath); err != nil {
 				errs = append(errs, skerr.Wrap(err))
 				continue
 			}
@@ -441,7 +454,8 @@ func getWorkflowLink(ctx workflow.Context) string {
 	exec := workflow.GetInfo(ctx).WorkflowExecution
 	return fmt.Sprintf(
 		"https://%s/namespaces/perf-internal/workflows/%s/%s/history",
-		temporalHost, exec.ID, exec.RunID)
+		temporalHost, exec.ID, exec.RunID,
+	)
 }
 
 func getSwarmingLink(ctx workflow.Context, startTime time.Time, jobId string) string {
@@ -459,7 +473,8 @@ func getSwarmingLink(ctx workflow.Context, startTime time.Time, jobId string) st
 	// * f=... Filter to select the tasks with the expected Pinpoint job ID.
 	return fmt.Sprintf(
 		"https://chrome-swarming.appspot.com/tasklist?c=name&c=duration&c=bot&c=state&st=%d&et=%d&n=false&f=pinpoint_job_id-tag%%3A%s",
-		startTime.UnixMilli(), workflow.Now(ctx).UnixMilli(), url.PathEscape(jobId))
+		startTime.UnixMilli(), workflow.Now(ctx).UnixMilli(), url.PathEscape(jobId),
+	)
 }
 
 // Taking all swarming task results for one benchmark on one bot config,
@@ -567,7 +582,8 @@ func UploadCbbResultsActivity(ctx context.Context, t time.Time, cbb *CbbRunnerPa
 		t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(),
 	)
 	storeFilePath := path.Join(
-		"ingest", datePath, "ChromiumPerf", cbb.BotConfig, timestamp, benchmark, filename)
+		"ingest", datePath, "ChromiumPerf", cbb.BotConfig, timestamp, benchmark, filename,
+	)
 
 	err = store.WriteFile(storeFilePath, results)
 	if err != nil {

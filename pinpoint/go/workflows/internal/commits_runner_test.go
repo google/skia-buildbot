@@ -6,11 +6,14 @@
 package internal
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	buildbucketpb "go.chromium.org/luci/buildbucket/proto"
 
+	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/swarming"
 	"go.skia.org/infra/pinpoint/go/backends"
 	"go.skia.org/infra/pinpoint/go/common"
@@ -93,7 +96,7 @@ func TestSingleCommitRunner_GivenValidInput_ShouldReturnValues(t *testing.T) {
 	require.NoError(t, env.GetWorkflowResult(&cr))
 	require.NotNil(t, cr)
 	require.Equal(t, *b, *cr.Build)
-	require.EqualValues(t, trs, cr.Runs)
+	require.Equal(t, trs, cr.Runs)
 	env.AssertExpectations(t)
 }
 
@@ -280,6 +283,63 @@ func TestSingleCommitRunner_MissingCAS_SkipsValueCollection(t *testing.T) {
 	var cr *CommitRun
 	require.NoError(t, env.GetWorkflowResult(&cr))
 	require.NotNil(t, cr)
-	require.EqualValues(t, []*workflows.TestRun{expectedRun}, cr.Runs)
+	require.Equal(t, []*workflows.TestRun{expectedRun}, cr.Runs)
 	env.AssertExpectations(t)
+}
+
+// runSingleCommitRunnerAndGetPeakRuns runs SingleCommitRunner with mocked
+// benchmark runs that each take a minute, and returns the highest number of runs
+// that were in flight at the same time.
+func runSingleCommitRunnerAndGetPeakRuns(t *testing.T, iterations, maxConcurrentRuns int32) int32 {
+	testSuite := &testsuite.WorkflowTestSuite{}
+	env := testSuite.NewTestWorkflowEnvironment()
+
+	b := &workflows.Build{
+		ID:     int64(1234),
+		Status: buildbucketpb.Status_SUCCESS,
+	}
+	var inFlight, peak atomic.Int32
+
+	env.RegisterWorkflowWithOptions(BuildWorkflow, workflow.RegisterOptions{Name: workflows.BuildChrome})
+	env.RegisterWorkflowWithOptions(RunBenchmarkWorkflow, workflow.RegisterOptions{Name: workflows.RunBenchmark})
+
+	env.OnWorkflow(workflows.BuildChrome, mock.Anything, mock.Anything).Return(b, nil).Once()
+	env.OnWorkflow(workflows.RunBenchmark, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, _ *RunBenchmarkParams) (*workflows.TestRun, error) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			old := peak.Load()
+			if n <= old || peak.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		if err := workflow.Sleep(ctx, time.Minute); err != nil {
+			return nil, skerr.Wrap(err)
+		}
+		// No CAS output, so SingleCommitRunner skips value collection.
+		return &workflows.TestRun{Status: run_benchmark.State(swarming.TASK_STATE_COMPLETED)}, nil
+	}).Times(int(iterations))
+
+	env.ExecuteWorkflow(SingleCommitRunner, &SingleCommitRunnerParams{
+		BotConfig:         "linux-perf",
+		Iterations:        iterations,
+		MaxConcurrentRuns: maxConcurrentRuns,
+		CombinedCommit:    &common.CombinedCommit{},
+	})
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+
+	var cr *CommitRun
+	require.NoError(t, env.GetWorkflowResult(&cr))
+	require.Len(t, cr.Runs, int(iterations))
+	env.AssertExpectations(t)
+	return peak.Load()
+}
+
+func TestSingleCommitRunner_WithMaxConcurrentRuns_CapsRunsInFlight(t *testing.T) {
+	assert.Equal(t, int32(3), runSingleCommitRunnerAndGetPeakRuns(t, 10, 3))
+}
+
+func TestSingleCommitRunner_WithoutMaxConcurrentRuns_StartsAllRunsAtOnce(t *testing.T) {
+	assert.Equal(t, int32(10), runSingleCommitRunnerAndGetPeakRuns(t, 10, 0))
 }
