@@ -183,9 +183,10 @@ The following are valid reasons to use the Git binary itself:
   script, so a full checkout should not be necessary unless your use case
   requires a large or changing set of files.
 
-If you do need Git for your app, use the `base-cipd` Docker image, which
-includes a pinned version of Git (as well as other tools). Do not install Git
-via the package manager in your Docker image.
+If you do need Git for your app, use the `@basealpine_with_git` base image (or
+`//kube/base-cipd:base-cipd` if your app also needs CIPD packages). Both provide
+a pinned version of Git. Do not install Git via the package manager in your
+Docker image.
 
 ## Launching
 
