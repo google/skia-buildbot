@@ -2280,7 +2280,7 @@
     "@@rules_oci+//oci:extensions.bzl%oci": {
       "general": {
         "bzlTransitiveDigest": "48mBsGmRAc9avLzUVYibjYzgMDj5MPLQjRGJUm1fvjA=",
-        "usagesDigest": "YrC5gxqfIyOBXItW1g7CGGC6fTBC6Y9/pwVGMBhClwI=",
+        "usagesDigest": "GNpmTLKHDglNK7N7eOYgTj7lXsm5gC0ZqfwT3qgf2x4=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -2390,6 +2390,33 @@
               "platforms": {},
               "platform": "@@rules_oci+//oci:basealpine_single",
               "bzlmod_repository": "basealpine",
+              "reproducible": true
+            }
+          },
+          "basealpine_with_git_single": {
+            "repoRuleId": "@@rules_oci+//oci/private:pull.bzl%oci_pull",
+            "attributes": {
+              "www_authenticate_challenges": {},
+              "scheme": "https",
+              "registry": "gcr.io",
+              "repository": "skia-public/basealpine-with-git",
+              "identifier": "sha256:55c12e26a0f3a211b898c9486b3f31b9e7a42679ace45ece40a2f27d8638a87d",
+              "target_name": "basealpine_with_git_single",
+              "bazel_tags": []
+            }
+          },
+          "basealpine_with_git": {
+            "repoRuleId": "@@rules_oci+//oci/private:pull.bzl%oci_alias",
+            "attributes": {
+              "target_name": "basealpine_with_git",
+              "www_authenticate_challenges": {},
+              "scheme": "https",
+              "registry": "gcr.io",
+              "repository": "skia-public/basealpine-with-git",
+              "identifier": "sha256:55c12e26a0f3a211b898c9486b3f31b9e7a42679ace45ece40a2f27d8638a87d",
+              "platforms": {},
+              "platform": "@@rules_oci+//oci:basealpine_with_git_single",
+              "bzlmod_repository": "basealpine_with_git",
               "reproducible": true
             }
           },
@@ -2791,6 +2818,7 @@
             "pinned_debugger",
             "empty_container",
             "basealpine",
+            "basealpine_with_git",
             "alpine",
             "debian-testing-slim",
             "debian-testing-slim_linux_amd64",

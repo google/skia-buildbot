@@ -25,7 +25,8 @@ skia_app_container(
     repository = "skia-public/basealpine",
     # Exclude from //...; Alpine may remove pinned APK versions at any time.
     tags = ["manual"],
-    visibility = ["//visibility:public"],
+    # Use the pinned @basealpine OCI image from MODULE.bazel instead.
+    visibility = ["//visibility:private"],
 )
 
 apko_image(
@@ -52,5 +53,6 @@ skia_app_container(
     repository = "skia-public/basealpine-with-git",
     # Exclude from //...; Alpine may remove pinned APK versions at any time.
     tags = ["manual"],
-    visibility = ["//visibility:public"],
+    # Use the pinned @basealpine_with_git OCI image from MODULE.bazel instead.
+    visibility = ["//visibility:private"],
 )

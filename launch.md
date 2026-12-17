@@ -85,9 +85,9 @@ additionally allows integration with GKE.
 Add an entry to the project BUILD.bazel file (e.g. `jsfiddle/Dockerfile`) to
 build the Docker image for your service using the `skia_app_container` macro.
 
-When choosing a base image, default to `//kube/basealpine:basealpine` unless
-you need a bunch of CIPD packages, in which case `//kube/base-cipd:base-cipd`
-can be used.
+When choosing a base image, default to `@basealpine` (or `@basealpine_with_git`
+if you need git) unless you need a bunch of CIPD packages, in which case
+`//kube/base-cipd:base-cipd` can be used.
 
 It is customary to include an ENTRYPOINT and CMD with sensible defaults for the
 app. It's also a best practice to run the app as USER skia unless root is
@@ -98,6 +98,7 @@ like:
 
     skia_app_container(
         name = "my_app_container",
+        base_image = "@basealpine",
         dirs = {
             "/usr/local/bin": [
                 [

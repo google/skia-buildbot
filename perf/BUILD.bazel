@@ -30,7 +30,7 @@ filegroup(
 
 skia_app_container(
     name = "perfserver",
-    base_image = "//kube/basealpine:basealpine-with-git",
+    base_image = "@basealpine_with_git",
     dirs = {
         "/usr/local/bin": [
             [
@@ -160,7 +160,7 @@ skia_app_container(
 
 skia_app_container(
     name = "backendserver",
-    base_image = "//kube/basealpine:basealpine",
+    base_image = "@basealpine",
     dirs = {
         "/usr/local/bin/backendserver": [
             [
@@ -218,7 +218,7 @@ skia_app_container(
 
 skia_app_container(
     name = "perf_smoketest",
-    base_image = "//kube/basealpine:basealpine",
+    base_image = "@basealpine",
     dirs = {
         "/usr/local/bin": [
             [

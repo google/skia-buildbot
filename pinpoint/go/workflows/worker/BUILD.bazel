@@ -36,7 +36,7 @@ go_binary(
 
 skia_app_container(
     name = "bisect_workflow",
-    base_image = "//kube/basealpine:basealpine-with-git",
+    base_image = "@basealpine_with_git",
     dirs = {
         "/usr/local/bin": [
             [

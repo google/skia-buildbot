@@ -493,6 +493,14 @@ oci.pull(
 )
 use_repo(oci, "basealpine")
 
+# Pulls the gcr.io/skia-public/basealpine-with-git container, needed by the skia_app_container macro.
+oci.pull(
+    name = "basealpine_with_git",
+    digest = "sha256:55c12e26a0f3a211b898c9486b3f31b9e7a42679ace45ece40a2f27d8638a87d",
+    image = "gcr.io/skia-public/basealpine-with-git",
+)
+use_repo(oci, "basealpine_with_git")
+
 # Pulls a specific version of Alpine to be used as a base for basealpine.
 oci.pull(
     name = "alpine",
