@@ -14,17 +14,17 @@ type StrategyHistory struct {
 	mock.Mock
 }
 
-// Add provides a mock function with given fields: ctx, s, user, message
-func (_m *StrategyHistory) Add(ctx context.Context, s string, user string, message string) error {
-	ret := _m.Called(ctx, s, user, message)
+// Add provides a mock function with given fields: ctx, batchSize, user, message
+func (_m *StrategyHistory) Add(ctx context.Context, batchSize int, user string, message string) error {
+	ret := _m.Called(ctx, batchSize, user, message)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Add")
 	}
 
 	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string) error); ok {
-		r0 = rf(ctx, s, user, message)
+	if rf, ok := ret.Get(0).(func(context.Context, int, string, string) error); ok {
+		r0 = rf(ctx, batchSize, user, message)
 	} else {
 		r0 = ret.Error(0)
 	}

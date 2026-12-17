@@ -79,30 +79,27 @@ dry run succeeds, the CL is left open until either the roller is set back to
 or more commits lands in the child repo, in which case the roller closes the
 CL and uploads a new one.
 
-## AutoRoll Strategies
+## AutoRoll Batch Size
 
-There are three strategies which the roller may use to choose the next revision
-to roll:
+Each roller chooses the next revision to roll according to a configurable
+numeric batch size (`0` means unlimited), which can be updated from the UI:
 
-#### Batch
+#### Unlimited (`0`)
 
-Using this strategy, the roller always chooses the most recent revision to roll,
-potentially resulting in large batches of commits in each roll.
+The roller always chooses the most recent valid revision to roll, potentially
+resulting in large batches of commits in each roll.
 
-#### N-Batch
+#### Bounded (`N > 0`)
 
-Similar to the "batch" strategy, the roller will upload rolls containing
-multiple commits, but only up to a maximum of N commits, where N is hard-coded
-to 20 as of May 2 2022.
+The roller considers at most the `N` oldest not-yet-rolled commits and chooses
+the newest valid revision within that window. Setting `N = 1` rolls a single
+commit at a time, which keeps blamelists small at the cost of lagging behind
+high-traffic repos or needing manual intervention if a commit breaks the commit
+queue.
 
-#### Single
-
-The roller will only roll a single commit at a time. This can be useful for
-keeping blamelists clear, but it has some drawbacks. If the commit queue is not
-fast enough to keep up with the commit rate of the child project, the roller
-will lag behind. If a particular commit breaks the commit queue, the roller may
-get stuck, since it won't automatically include the fix or revert in the rolls.
-Therefore, this strategy may require occasional manual intervention.
+If every commit within the configured batch window is marked invalid while newer
+valid commits exist, the roller refuses to exceed `N` and reports an error in
+`Tick()` until the invalid commits clear or the batch size is increased.
 
 ## For Skia Infra Team Members
 

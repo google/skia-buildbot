@@ -17,6 +17,7 @@ import {
   AutoRollService,
   GetAutoRollService,
   GetStrategyHistoryResponse,
+  Strategy,
   StrategyChange,
 } from '../rpc';
 
@@ -27,7 +28,7 @@ export class ARBStrategyHistorySk extends ElementSk {
     <table>
       <tr>
         <th>Time</th>
-        <th>Strategy</th>
+        <th>Batch Size</th>
         <th>User</th>
         <th>Message</th>
       </tr>
@@ -37,7 +38,7 @@ export class ARBStrategyHistorySk extends ElementSk {
             <td>
               <human-date-sk .date="${entry.time!}" .diff="${true}"></human-date-sk>
             </td>
-            <td>${entry.strategy?.toString()}</td>
+            <td>${ele.formatBatchSize(entry)}</td>
             <td>${entry.user?.toString()}</td>
             <td>${entry.message}</td>
           </tr>
@@ -91,6 +92,24 @@ export class ARBStrategyHistorySk extends ElementSk {
     this.currentOffset = 0;
     this.nextOffset = 0;
     this.load(0);
+  }
+
+  private formatBatchSize(entry: StrategyChange): string {
+    let batchSize = entry.batchSize || 0;
+    if (batchSize <= 0) {
+      if (entry.strategy === Strategy.SINGLE) {
+        batchSize = 1;
+      } else if (entry.strategy === Strategy.N_BATCH) {
+        batchSize = 5;
+      }
+    }
+    if (batchSize <= 0) {
+      return 'unlimited';
+    }
+    if (batchSize === 1) {
+      return '1 revision';
+    }
+    return `${batchSize} revisions`;
   }
 
   private load(offset: number) {

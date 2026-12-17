@@ -76,6 +76,13 @@ func TestStrategyNBatch(t *testing.T) {
 	testRevs[nthIdx].InvalidReason = "flu"
 	require.Equal(t, testRevs[nthIdx+1], s.GetNextRollRev(testRevs))
 
+	// All N_REVISIONS oldest revisions are invalid while newer revisions are
+	// valid. We must not exceed the batch size, so return nil.
+	for i := nthIdx; i < len(testRevs); i++ {
+		testRevs[i].InvalidReason = "flu"
+	}
+	require.Nil(t, s.GetNextRollRev(testRevs))
+
 	// No revisions are valid. We can't roll.
 	for _, rev := range testRevs {
 		rev.InvalidReason = "flu"
@@ -109,14 +116,66 @@ func TestStrategySingle(t *testing.T) {
 	}
 	require.Equal(t, testRevs[len(testRevs)-1], s.GetNextRollRev(testRevs))
 
-	// The most recent is not valid; we should choose the most recent valid
-	// revision.
+	// The oldest revision is invalid. Do not skip past the batch size of 1 to
+	// roll multiple commits at once.
 	testRevs[len(testRevs)-1].InvalidReason = "flu"
-	require.Equal(t, testRevs[len(testRevs)-2], s.GetNextRollRev(testRevs))
+	require.Nil(t, s.GetNextRollRev(testRevs))
 
 	// No revisions are valid. We can't roll.
 	for _, rev := range testRevs {
 		rev.InvalidReason = "flu"
 	}
 	require.Nil(t, s.GetNextRollRev(testRevs))
+}
+
+func TestStrategyBatchSize(t *testing.T) {
+	_, err := GetNextRollStrategy(-1)
+	require.Error(t, err)
+
+	makeRevs := func() []*revision.Revision {
+		return []*revision.Revision{
+			{Id: "E"},
+			{Id: "D"},
+			{Id: "C"},
+			{Id: "B"},
+			{Id: "A"},
+		}
+	}
+
+	// Unlimited (0) selects newest valid revision.
+	unlimited, err := GetNextRollStrategy(0)
+	require.NoError(t, err)
+	revs := makeRevs()
+	require.Equal(t, revs[0], unlimited.GetNextRollRev(revs))
+
+	// Custom batch size larger than not-rolled list selects newest valid.
+	large, err := GetNextRollStrategy(10)
+	require.NoError(t, err)
+	require.Equal(t, revs[0], large.GetNextRollRev(revs))
+
+	// Custom batch size of 3 restricts candidates to [C, B, A].
+	s, err := GetNextRollStrategy(3)
+	require.NoError(t, err)
+	require.Equal(t, revs[2], s.GetNextRollRev(revs))
+
+	revs[2].InvalidReason = "broken"
+	require.Equal(t, revs[3], s.GetNextRollRev(revs))
+
+	revs[3].InvalidReason = "broken"
+	revs[4].InvalidReason = "broken"
+	// E and D are valid, but outside the batch size window of 3.
+	require.Nil(t, s.GetNextRollRev(revs))
+}
+
+func TestLegacyStrategyConversion(t *testing.T) {
+	require.Equal(t, 0, batchSizeForLegacyStrategy(ROLL_STRATEGY_BATCH))
+	require.Equal(t, N_REVISIONS, batchSizeForLegacyStrategy(ROLL_STRATEGY_N_BATCH))
+	require.Equal(t, 1, batchSizeForLegacyStrategy(ROLL_STRATEGY_SINGLE))
+	require.Equal(t, 0, batchSizeForLegacyStrategy(""))
+
+	require.Equal(t, ROLL_STRATEGY_BATCH, legacyStrategyForBatchSize(0))
+	require.Equal(t, ROLL_STRATEGY_SINGLE, legacyStrategyForBatchSize(1))
+	require.Equal(t, ROLL_STRATEGY_N_BATCH, legacyStrategyForBatchSize(2))
+	require.Equal(t, ROLL_STRATEGY_N_BATCH, legacyStrategyForBatchSize(N_REVISIONS))
+	require.Equal(t, ROLL_STRATEGY_N_BATCH, legacyStrategyForBatchSize(20))
 }

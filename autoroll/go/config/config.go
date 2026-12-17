@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"go.skia.org/infra/autoroll/go/modes"
-	"go.skia.org/infra/autoroll/go/strategy"
 	"go.skia.org/infra/autoroll/go/time_window"
 	"go.skia.org/infra/go/cipd"
 	"go.skia.org/infra/go/deepequal"
@@ -69,14 +68,8 @@ var (
 type RepoManagerConfig interface {
 	util.Validator
 
-	// Return the default NextRollStrategy name.
-	DefaultStrategy() string
-
 	// Return true if the RepoManager does not use a local checkout.
 	NoCheckout() bool
-
-	// Return the list of valid NextRollStrategy names for this RepoManager.
-	ValidStrategies() []string
 }
 
 // Validate implements util.Validator.
@@ -329,16 +322,6 @@ func (c *Config) GetRepoManagerConfig() RepoManagerConfig {
 	return nil
 }
 
-// ValidStrategies returns the valid strategies for this roller.
-func (c *Config) ValidStrategies() []string {
-	return c.GetRepoManagerConfig().ValidStrategies()
-}
-
-// DefaultStrategy returns the default strategy for this roller.
-func (c *Config) DefaultStrategy() string {
-	return c.GetRepoManagerConfig().DefaultStrategy()
-}
-
 // trybots may be specified as "luci.<project>.<bucket>:<builder>" or
 // <project>/<bucket>:<builder>.
 var trybotProjectBucketRegex = regexp.MustCompile(`^(?P<project>[a-zA-Z0-9_-]+)(?:\.|\/)(?P<bucket>[a-zA-Z0-9._-]+)$`)
@@ -559,21 +542,9 @@ func (c *Google3RepoManagerConfig) Validate() error {
 	return nil
 }
 
-// DefaultStrategy implements RepoManagerConfig.
-func (c *Google3RepoManagerConfig) DefaultStrategy() string {
-	return strategy.ROLL_STRATEGY_BATCH
-}
-
 // NoCheckout implements RepoManagerConfig.
 func (c *Google3RepoManagerConfig) NoCheckout() bool {
 	return false
-}
-
-// ValidStrategies implements RepoManagerConfig.
-func (c *Google3RepoManagerConfig) ValidStrategies() []string {
-	return []string{
-		strategy.ROLL_STRATEGY_BATCH,
-	}
 }
 
 // Validate implements util.Validator.
@@ -601,22 +572,9 @@ func (c *AndroidRepoManagerConfig) Validate() error {
 	return nil
 }
 
-// DefaultStrategy implements RepoManagerConfig.
-func (c *AndroidRepoManagerConfig) DefaultStrategy() string {
-	return strategy.ROLL_STRATEGY_BATCH
-}
-
 // NoCheckout implements RepoManagerConfig.
 func (c *AndroidRepoManagerConfig) NoCheckout() bool {
 	return false
-}
-
-// ValidStrategies implements RepoManagerConfig.
-func (c *AndroidRepoManagerConfig) ValidStrategies() []string {
-	return []string{
-		strategy.ROLL_STRATEGY_BATCH,
-		strategy.ROLL_STRATEGY_N_BATCH,
-	}
 }
 
 // Validate implements util.Validator.
@@ -671,19 +629,9 @@ func (c *CommandRepoManagerConfig) Validate() error {
 	return nil
 }
 
-// DefaultStrategy implements RepoManagerConfig.
-func (c *CommandRepoManagerConfig) DefaultStrategy() string {
-	return strategy.ROLL_STRATEGY_BATCH
-}
-
 // NoCheckout implements RepoManagerConfig.
 func (c *CommandRepoManagerConfig) NoCheckout() bool {
 	return false
-}
-
-// ValidStrategies implements RepoManagerConfig.
-func (c *CommandRepoManagerConfig) ValidStrategies() []string {
-	return []string{strategy.ROLL_STRATEGY_BATCH}
 }
 
 // Validate implements util.Validator.
@@ -711,22 +659,9 @@ func (c *FreeTypeRepoManagerConfig) Validate() error {
 	return nil
 }
 
-// DefaultStrategy implements RepoManagerConfig.
-func (c *FreeTypeRepoManagerConfig) DefaultStrategy() string {
-	return strategy.ROLL_STRATEGY_BATCH
-}
-
 // NoCheckout implements RepoManagerConfig.
 func (c *FreeTypeRepoManagerConfig) NoCheckout() bool {
 	return false
-}
-
-// ValidStrategies implements RepoManagerConfig.
-func (c *FreeTypeRepoManagerConfig) ValidStrategies() []string {
-	return []string{
-		strategy.ROLL_STRATEGY_BATCH,
-		strategy.ROLL_STRATEGY_SINGLE,
-	}
 }
 
 // Validate implements util.Validator.
@@ -805,11 +740,6 @@ func (c *ParentChildRepoManagerConfig) Validate() error {
 	return nil
 }
 
-// DefaultStrategy implements RepoManagerConfig.
-func (c *ParentChildRepoManagerConfig) DefaultStrategy() string {
-	return strategy.ROLL_STRATEGY_BATCH
-}
-
 // NoCheckout implements RepoManagerConfig.
 func (c *ParentChildRepoManagerConfig) NoCheckout() bool {
 	if c.GetGitCheckoutChild() != nil {
@@ -831,21 +761,6 @@ func (c *ParentChildRepoManagerConfig) NoCheckout() bool {
 		return false
 	}
 	return true
-}
-
-// ValidStrategies implements RepoManagerConfig.
-func (c *ParentChildRepoManagerConfig) ValidStrategies() []string {
-	if c.GetCipdChild() != nil {
-		return []string{strategy.ROLL_STRATEGY_BATCH}
-	}
-	if c.GetFuchsiaSdkChild() != nil {
-		return []string{strategy.ROLL_STRATEGY_BATCH}
-	}
-	return []string{
-		strategy.ROLL_STRATEGY_BATCH,
-		strategy.ROLL_STRATEGY_N_BATCH,
-		strategy.ROLL_STRATEGY_SINGLE,
-	}
 }
 
 // Validate implements util.Validator.

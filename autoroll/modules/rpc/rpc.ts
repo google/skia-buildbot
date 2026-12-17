@@ -243,6 +243,7 @@ export interface StrategyChange {
   user: string;
   time?: string;
   message: string;
+  batchSize: number;
 }
 
 interface StrategyChangeJSON {
@@ -251,6 +252,7 @@ interface StrategyChangeJSON {
   user?: string;
   time?: string;
   message?: string;
+  batch_size?: number;
 }
 
 const JSONToStrategyChange = (m: StrategyChangeJSON): StrategyChange => {
@@ -260,6 +262,7 @@ const JSONToStrategyChange = (m: StrategyChangeJSON): StrategyChange => {
     user: m.user || "",
     time: m.time,
     message: m.message || "",
+    batchSize: m.batch_size || 0,
   };
 };
 
@@ -553,12 +556,14 @@ export interface SetStrategyRequest {
   rollerId: string;
   strategy: Strategy;
   message: string;
+  batchSize: number;
 }
 
 interface SetStrategyRequestJSON {
   roller_id?: string;
   strategy?: string;
   message?: string;
+  batch_size?: number;
 }
 
 const SetStrategyRequestToJSON = (m: SetStrategyRequest): SetStrategyRequestJSON => {
@@ -566,6 +571,7 @@ const SetStrategyRequestToJSON = (m: SetStrategyRequest): SetStrategyRequestJSON
     roller_id: m.rollerId,
     strategy: m.strategy,
     message: m.message,
+    batch_size: m.batchSize,
   };
 };
 

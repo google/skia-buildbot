@@ -196,7 +196,7 @@ func loadRollers(ctx context.Context, statusDB status.DB, configDB db.DB) (rv ma
 				sklog.Errorf("Failed to retrieve status for %s: %s", cfg.RollerName, err)
 			}
 		})
-		arbStrategy, err := strategy.NewDatastoreStrategyHistory(ctx, cfg.RollerName, cfg.ValidStrategies())
+		arbStrategy, err := strategy.NewDatastoreStrategyHistory(ctx, cfg.RollerName)
 		if err != nil {
 			return nil, nil, skerr.Wrap(err)
 		}
@@ -418,18 +418,24 @@ func (s *AutoRollServer) SetStrategy(ctx context.Context, req *SetStrategyReques
 	if err != nil {
 		return nil, err
 	}
-	var strat string
-	switch req.Strategy {
-	case Strategy_BATCH:
-		strat = strategy.ROLL_STRATEGY_BATCH
-	case Strategy_N_BATCH:
-		strat = strategy.ROLL_STRATEGY_N_BATCH
-	case Strategy_SINGLE:
-		strat = strategy.ROLL_STRATEGY_SINGLE
-	default:
-		return nil, twirp.InvalidArgumentError("strategy", "invalid strategy")
+	if req.BatchSize < 0 {
+		return nil, twirp.InvalidArgumentError("batch_size", "must be >= 0")
 	}
-	if err := roller.Strategy.Add(ctx, strat, user, req.Message); err != nil {
+	batchSize := int(req.BatchSize)
+	if batchSize == 0 {
+		// Support legacy UI clients that only populate req.Strategy during rollout
+		switch req.Strategy {
+		case Strategy_BATCH:
+			batchSize = 0
+		case Strategy_N_BATCH:
+			batchSize = strategy.N_REVISIONS
+		case Strategy_SINGLE:
+			batchSize = 1
+		default:
+			return nil, twirp.InvalidArgumentError("strategy", "invalid strategy")
+		}
+	}
+	if err := roller.Strategy.Add(ctx, batchSize, user, req.Message); err != nil {
 		return nil, err
 	}
 	st, err := s.getStatus(ctx, req.RollerId)
@@ -742,16 +748,39 @@ func convertStrategy(s string) (Strategy, error) {
 }
 
 func convertStrategyChange(inp *strategy.StrategyChange) (*StrategyChange, error) {
-	strat, err := convertStrategy(inp.Strategy)
-	if err != nil {
-		return nil, err
+	batchSize := inp.BatchSize
+	var strat Strategy
+	if inp.Strategy != "" {
+		var err error
+		strat, err = convertStrategy(inp.Strategy)
+		if err != nil {
+			return nil, err
+		}
+		if batchSize == 0 {
+			switch strat {
+			case Strategy_SINGLE:
+				batchSize = 1
+			case Strategy_N_BATCH:
+				batchSize = strategy.N_REVISIONS
+			}
+		}
+	} else {
+		switch {
+		case batchSize <= 0:
+			strat = Strategy_BATCH
+		case batchSize == 1:
+			strat = Strategy_SINGLE
+		default:
+			strat = Strategy_N_BATCH
+		}
 	}
 	return &StrategyChange{
-		Message:  inp.Message,
-		RollerId: inp.Roller,
-		Strategy: strat,
-		Time:     timestamppb.New(inp.Time),
-		User:     inp.User,
+		BatchSize: int32(batchSize),
+		Message:   inp.Message,
+		RollerId:  inp.Roller,
+		Strategy:  strat,
+		Time:      timestamppb.New(inp.Time),
+		User:      inp.User,
 	}, nil
 }
 

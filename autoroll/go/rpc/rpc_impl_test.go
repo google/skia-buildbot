@@ -85,10 +85,11 @@ func makeFakeStrategyChange(cfg *config.Config) *strategy.StrategyChange {
 	return &strategy.StrategyChange{
 		Message: "set strategy",
 		// We can't use the first enum value, or assertdeep.Copy will fail.
-		Strategy: strategy.ROLL_STRATEGY_N_BATCH,
-		Roller:   cfg.RollerName,
-		Time:     timeNowFunc(),
-		User:     "you@google.com",
+		Strategy:  strategy.ROLL_STRATEGY_N_BATCH,
+		BatchSize: strategy.N_REVISIONS,
+		Roller:    cfg.RollerName,
+		Time:      timeNowFunc(),
+		User:      "you@google.com",
 	}
 }
 
@@ -178,14 +179,13 @@ func makeFakeStatus(cfg *config.Config) *status.AutoRollStatus {
 				URL:         "https://rev/def456",
 			},
 		},
-		ParentName:      cfg.ParentDisplayName,
-		CurrentRoll:     current,
-		LastRoll:        last,
-		Recent:          []*autoroll.AutoRollIssue{current, last},
-		ValidModes:      modes.ValidModes,
-		ValidStrategies: cfg.ValidStrategies(),
-		Error:           "no error",
-		ThrottledUntil:  timeNowFunc().Unix(),
+		ParentName:     cfg.ParentDisplayName,
+		CurrentRoll:    current,
+		LastRoll:       last,
+		Recent:         []*autoroll.AutoRollIssue{current, last},
+		ValidModes:     modes.ValidModes,
+		Error:          "no error",
+		ThrottledUntil: timeNowFunc().Unix(),
 	}
 }
 
@@ -479,9 +479,16 @@ func TestSetStrategy(t *testing.T) {
 	require.Nil(t, res)
 	require.EqualError(t, err, "twirp error not_found: Unknown roller")
 
-	// Check results.
-	roller.Strategy.(*strategy_mocks.StrategyHistory).On("Add", ctx, strategy.ROLL_STRATEGY_SINGLE, editor, req.Message).Return(nil)
+	// Check negative batch size.
 	req.RollerId = roller.Cfg.RollerName
+	req.BatchSize = -1
+	res, err = srv.SetStrategy(ctx, req)
+	require.Nil(t, res)
+	require.EqualError(t, err, "twirp error invalid_argument: batch_size must be >= 0")
+
+	// Check legacy strategy fallback when batch_size is 0.
+	req.BatchSize = 0
+	roller.Strategy.(*strategy_mocks.StrategyHistory).On("Add", ctx, 1, editor, req.Message).Return(nil).Once()
 	res, err = srv.SetStrategy(ctx, req)
 	require.NoError(t, err)
 	st := makeFakeStatus(roller.Cfg)
@@ -494,6 +501,37 @@ func TestSetStrategy(t *testing.T) {
 	assertdeep.Equal(t, &SetStrategyResponse{
 		Status: expect,
 	}, res)
+
+	// Check explicit custom batch size.
+	req.Strategy = Strategy_BATCH
+	req.BatchSize = 20
+	roller.Strategy.(*strategy_mocks.StrategyHistory).On("Add", ctx, 20, editor, req.Message).Return(nil).Once()
+	_, err = srv.SetStrategy(ctx, req)
+	require.NoError(t, err)
+
+	// Check explicit unlimited (0).
+	req.Strategy = Strategy_BATCH
+	req.BatchSize = 0
+	roller.Strategy.(*strategy_mocks.StrategyHistory).On("Add", ctx, 0, editor, req.Message).Return(nil).Once()
+	_, err = srv.SetStrategy(ctx, req)
+	require.NoError(t, err)
+
+	// Check legacy N_BATCH fallback when batch_size is 0
+	req.Strategy = Strategy_N_BATCH
+	req.BatchSize = 0
+	roller.Strategy.(*strategy_mocks.StrategyHistory).On(
+		"Add", ctx, strategy.N_REVISIONS, editor, req.Message).Return(nil).Once()
+	_, err = srv.SetStrategy(ctx, req)
+	require.NoError(t, err)
+
+	// Invalid legacy strategy returns InvalidArgument without calling Add
+	req.Strategy = Strategy(99)
+	req.BatchSize = 0
+	res, err = srv.SetStrategy(ctx, req)
+	require.Nil(t, res)
+	require.EqualError(t, err, "twirp error invalid_argument: strategy invalid strategy")
+
+	roller.Strategy.(*strategy_mocks.StrategyHistory).AssertExpectations(t)
 }
 
 func TestCreateManualRoll(t *testing.T) {
@@ -760,12 +798,62 @@ func TestConvertStrategyChange(t *testing.T) {
 	actual, err := convertStrategyChange(s)
 	require.NoError(t, err)
 	assertdeep.Copy(t, &StrategyChange{
-		Message:  s.Message,
-		RollerId: s.Roller,
-		Strategy: strat,
-		Time:     timestamppb.New(s.Time),
-		User:     s.User,
+		BatchSize: int32(s.BatchSize),
+		Message:   s.Message,
+		RollerId:  s.Roller,
+		Strategy:  strat,
+		Time:      timestamppb.New(s.Time),
+		User:      s.User,
 	}, actual)
+
+	// Legacy StrategyChange without BatchSize backfills BatchSize.
+	legacy, err := convertStrategyChange(&strategy.StrategyChange{
+		Message:  "legacy",
+		Roller:   s.Roller,
+		Strategy: strategy.ROLL_STRATEGY_SINGLE,
+		Time:     s.Time,
+		User:     s.User,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), legacy.BatchSize)
+	require.Equal(t, Strategy_SINGLE, legacy.Strategy)
+
+	// New StrategyChange with empty Strategy derives legacy Strategy from BatchSize.
+	batchOnly, err := convertStrategyChange(&strategy.StrategyChange{
+		BatchSize: 20,
+		Message:   "batch only",
+		Roller:    s.Roller,
+		Time:      s.Time,
+		User:      s.User,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(20), batchOnly.BatchSize)
+	require.Equal(t, Strategy_N_BATCH, batchOnly.Strategy)
+
+	// Dual-written StrategyChange preserves custom BatchSize over legacy Strategy
+	dualWrite, err := convertStrategyChange(&strategy.StrategyChange{
+		BatchSize: 20,
+		Message:   "dual write",
+		Roller:    s.Roller,
+		Strategy:  strategy.ROLL_STRATEGY_N_BATCH,
+		Time:      s.Time,
+		User:      s.User,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(20), dualWrite.BatchSize)
+	require.Equal(t, Strategy_N_BATCH, dualWrite.Strategy)
+
+	// Unlimited StrategyChange with empty Strategy maps to Strategy_BATCH and 0
+	unlimitedOnly, err := convertStrategyChange(&strategy.StrategyChange{
+		BatchSize: 0,
+		Message:   "unlimited",
+		Roller:    s.Roller,
+		Time:      s.Time,
+		User:      s.User,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(0), unlimitedOnly.BatchSize)
+	require.Equal(t, Strategy_BATCH, unlimitedOnly.Strategy)
 }
 
 func TestConvertRevision(t *testing.T) {

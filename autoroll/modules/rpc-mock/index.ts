@@ -119,7 +119,7 @@ class FakeAutoRollService implements AutoRollService {
 
   getModeHistory(req: GetModeHistoryRequest): Promise<GetModeHistoryResponse> {
     const entriesPerRequest = 2;
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const history = GetModeHistory();
       if (req.offset >= history.length) {
         resolve({
@@ -145,15 +145,24 @@ class FakeAutoRollService implements AutoRollService {
 
   setStrategy(req: SetStrategyRequest): Promise<SetStrategyResponse> {
     return new Promise((resolve, reject) => {
-      const validStrategies = Object.keys(Strategy);
-      const validStrategy = validStrategies.indexOf(req.strategy);
-      if (validStrategy < 0) {
-        reject(`Invalid strategy: ${req.strategy}; valid strategies: ${validStrategies}`);
+      if (req.batchSize < 0 || req.batchSize > 2147483647 || !Number.isInteger(req.batchSize)) {
+        reject(`Invalid batch size: ${req.batchSize}`);
         return;
       }
+      let batchSize = req.batchSize;
+      if (batchSize === 0) {
+        if (req.strategy === Strategy.SINGLE) {
+          batchSize = 1;
+        } else if (req.strategy === Strategy.N_BATCH) {
+          batchSize = 5;
+        }
+      }
+      const strat =
+        batchSize <= 0 ? Strategy.BATCH : batchSize === 1 ? Strategy.SINGLE : Strategy.N_BATCH;
       const sc: StrategyChange = {
         rollerId: req.rollerId,
-        strategy: req.strategy,
+        strategy: strat,
+        batchSize: batchSize,
         user: 'you@google.com',
         time: new Date().toString(), // TODO(borenet): Is this the right format?
         message: req.message,
@@ -165,8 +174,8 @@ class FakeAutoRollService implements AutoRollService {
     });
   }
 
-  getStrategyHistory(req: GetStrategyHistoryRequest): Promise<GetStrategyHistoryResponse> {
-    return new Promise((resolve, reject) => {
+  getStrategyHistory(_: GetStrategyHistoryRequest): Promise<GetStrategyHistoryResponse> {
+    return new Promise((resolve) => {
       resolve({
         history: GetStrategyHistory(),
         nextOffset: 0,

@@ -108,9 +108,10 @@ type AutoRoller struct {
 	sm                    *state_machine.AutoRollStateMachine
 	status                *status.Cache
 	statusMtx             sync.RWMutex
+	batchSize             int // Protected by strategyMtx
 	strategy              strategy.NextRollStrategy
-	strategyHistory       *strategy.DatastoreStrategyHistory
-	strategyMtx           sync.RWMutex // Protects strategy
+	strategyHistory       strategy.StrategyHistory
+	strategyMtx           sync.RWMutex // Protects strategy and batchSize
 	successThrottle       *state_machine.Throttler
 	throttle              unthrottle.Throttle
 	timeWindow            *time_window.TimeWindow
@@ -176,7 +177,7 @@ func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, 
 	arb.rm = rm
 
 	sklog.Info("Creating strategy history.")
-	sh, err := strategy.NewDatastoreStrategyHistory(ctx, rollerName, c.ValidStrategies())
+	sh, err := strategy.NewDatastoreStrategyHistory(ctx, rollerName)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to create strategy history")
 	}
@@ -184,20 +185,22 @@ func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, 
 
 	currentStrategy := sh.CurrentStrategy()
 	if currentStrategy == nil {
-		// If there's no history, set the initial strategy.
-		sklog.Infof("Setting initial strategy for %s to %q", rollerName, c.DefaultStrategy())
-		if err := sh.Add(ctx, c.DefaultStrategy(), "AutoRoll Bot", "Setting initial strategy."); err != nil {
-			return nil, skerr.Wrapf(err, "Failed to set initial strategy")
+		// If there's no history, set the initial batch size (0 = unlimited)
+		sklog.Infof("Setting initial batch size for %s to 0 (unlimited)", rollerName)
+		if err := sh.Add(
+			ctx, 0, "AutoRoll Bot", "Setting initial batch size."); err != nil {
+			return nil, skerr.Wrapf(err, "Failed to set initial batch size")
 		}
 		currentStrategy = sh.CurrentStrategy()
 	}
 
 	sklog.Info("Setting strategy.")
-	strat, err := strategy.GetNextRollStrategy(currentStrategy.Strategy)
+	strat, err := strategy.GetNextRollStrategy(currentStrategy.BatchSize)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to get next roll strategy")
 	}
 	arb.strategy = strat
+	arb.batchSize = currentStrategy.BatchSize
 
 	sklog.Info("Running repo_manager.Update()")
 	lastRollRev, tipRev, notRolledRevs, err := rm.Update(ctx)
@@ -736,8 +739,10 @@ func (r *AutoRoller) UpdateRepos(ctx context.Context) error {
 		return skerr.Wrap(err)
 	}
 	r.strategyMtx.RLock()
-	defer r.strategyMtx.RUnlock()
-	nextRollRev := r.strategy.GetNextRollRev(notRolledRevs)
+	strat := r.strategy
+	batchSize := r.batchSize
+	r.strategyMtx.RUnlock()
+	nextRollRev := strat.GetNextRollRev(notRolledRevs)
 	if nextRollRev == nil {
 		nextRollRev = lastRollRev
 	}
@@ -791,6 +796,16 @@ func (r *AutoRoller) UpdateRepos(ctx context.Context) error {
 		if nextRollRev.Id == lastRollRev.Id {
 			if numValid == 0 {
 				sklog.Warningf("There are revisions to roll, but the next roll rev %q equals the last roll rev; all %d not-yet-rolled revisions are invalid.", nextRollRev.Id, len(notRolledRevs))
+			} else if batchSize > 0 && len(notRolledRevs) > batchSize {
+				// Store updated revs and return nil so state-machine transitions
+				// (F_WAIT_FOR_LAND, F_CLOSE_*) complete and status exposes invalid
+				// revisions; Tick surfaces this error while idle
+				sklog.Warningf(
+					"No valid revision within batch size %d: "+
+						"all %d oldest not-yet-rolled revisions "+
+						"are invalid while %d newer valid "+
+						"revision(s) exist.",
+					batchSize, batchSize, numValid)
 			} else {
 				return skerr.Fmt("There are revisions to roll, but the next roll rev %q equals the last roll rev; at least one revision is a valid roll candidate.", nextRollRev.Id)
 			}
@@ -876,7 +891,6 @@ func (r *AutoRoller) updateStatus(ctx context.Context, replaceLastError bool, la
 		Status:             string(r.sm.Current()),
 		ThrottledUntil:     throttledUntil,
 		ValidModes:         modes.ValidModes,
-		ValidStrategies:    r.cfg.ValidStrategies(),
 	}); err != nil {
 		return err
 	}
@@ -955,23 +969,68 @@ func (r *AutoRoller) Tick(ctx context.Context) error {
 	if err := r.modeHistory.Update(ctx); err != nil {
 		return skerr.Wrapf(err, "Failed to update mode history")
 	}
-	oldStrategy := r.strategyHistory.CurrentStrategy().Strategy
 	if err := r.strategyHistory.Update(ctx); err != nil {
 		return skerr.Wrapf(err, "Failed to update strategy history")
 	}
-	newStrategy := r.strategyHistory.CurrentStrategy().Strategy
-	if oldStrategy != newStrategy {
-		strat, err := strategy.GetNextRollStrategy(newStrategy)
+	newBatchSize := r.strategyHistory.CurrentStrategy().BatchSize
+	r.strategyMtx.RLock()
+	oldBatchSize := r.batchSize
+	r.strategyMtx.RUnlock()
+	if oldBatchSize != newBatchSize {
+		strat, err := strategy.GetNextRollStrategy(newBatchSize)
 		if err != nil {
 			return skerr.Wrapf(err, "Failed to get next roll strategy")
 		}
 		r.strategyMtx.Lock()
 		r.strategy = strat
+		r.batchSize = newBatchSize
 		r.strategyMtx.Unlock()
+		// Recompute nextRollRev immediately because transitions like
+		// S_STOPPED->S_NORMAL_IDLE (F_NOOP) or S_NORMAL_IDLE->S_NORMAL_ACTIVE
+		// (F_UPLOAD_ROLL) skip UpdateRepos
+		r.statusMtx.Lock()
+		if r.lastRollRev != nil {
+			nextRollRev := strat.GetNextRollRev(r.notRolledRevs)
+			if nextRollRev == nil {
+				nextRollRev = r.lastRollRev
+			}
+			r.nextRollRev = nextRollRev
+		}
+		r.statusMtx.Unlock()
 	}
 
 	// Run the state machine.
 	lastErr := r.sm.NextTransitionSequence(ctx)
+	curState := r.sm.Current()
+	isIdle := curState == state_machine.S_NORMAL_IDLE ||
+		curState == state_machine.S_DRY_RUN_IDLE
+	if lastErr == nil && isIdle {
+		r.strategyMtx.RLock()
+		batchSize := r.batchSize
+		r.strategyMtx.RUnlock()
+		r.statusMtx.RLock()
+		if batchSize > 0 && len(r.notRolledRevs) > batchSize &&
+			r.lastRollRev != nil && r.nextRollRev != nil &&
+			r.lastRollRev.Id == r.nextRollRev.Id {
+			// Count valid revisions outside the batch window so all-invalid
+			// queues (numValid == 0) preserve non-error "up to date" status
+			numValid := 0
+			for _, rev := range r.notRolledRevs {
+				if rev.InvalidReason == "" {
+					numValid++
+				}
+			}
+			if numValid > 0 {
+				lastErr = skerr.Fmt(
+					"No valid revision within batch size %d: "+
+						"all %d oldest not-yet-rolled revisions "+
+						"are invalid while %d newer valid "+
+						"revision(s) exist.",
+					batchSize, batchSize, numValid)
+			}
+		}
+		r.statusMtx.RUnlock()
+	}
 	lastErrStr := ""
 	if lastErr != nil {
 		lastErrStr = lastErr.Error()

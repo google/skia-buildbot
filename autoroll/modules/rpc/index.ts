@@ -13,7 +13,7 @@ let rpcClient: AutoRollService = new AutoRollServiceClient(host, window.fetch.bi
  */
 export function GetAutoRollService(ele: HTMLElement): AutoRollService {
   const handler = {
-    get(target: any, propKey: any, receiver: any) {
+    get(target: any, propKey: any) {
       const origMethod = target[propKey];
       return function (...args: any[]) {
         ele.dispatchEvent(new CustomEvent('begin-task', { bubbles: true }));
@@ -33,7 +33,7 @@ export function GetAutoRollService(ele: HTMLElement): AutoRollService {
                 bubbles: true,
               })
             );
-            Promise.reject(err);
+            return Promise.reject(err);
           });
       };
     },

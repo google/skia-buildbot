@@ -1056,7 +1056,10 @@ type StrategyChange struct {
 	Time *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=time,proto3" json:"time,omitempty"`
 	// message is a user-created message which describes the reason for changing
 	// the strategy.
-	Message       string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	Message string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	// batch_size is the maximum number of revisions to roll in a single CL
+	// (0 means unlimited).
+	BatchSize     int32 `protobuf:"varint,6,opt,name=batch_size,json=batchSize,proto3" json:"batch_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1124,6 +1127,13 @@ func (x *StrategyChange) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *StrategyChange) GetBatchSize() int32 {
+	if x != nil {
+		return x.BatchSize
+	}
+	return 0
 }
 
 // ManualRoll describes a manually-triggered roll and its results.
@@ -2060,7 +2070,10 @@ type SetStrategyRequest struct {
 	// strategy is the desired strategy to set for the given autoroller.
 	Strategy Strategy `protobuf:"varint,2,opt,name=strategy,proto3,enum=autoroll.rpc.Strategy" json:"strategy,omitempty"`
 	// message describes the reason for changing the strategy.
-	Message       string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	Message string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	// batch_size is the desired maximum number of revisions to roll in a single
+	// CL (0 means unlimited).
+	BatchSize     int32 `protobuf:"varint,5,opt,name=batch_size,json=batchSize,proto3" json:"batch_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2114,6 +2127,13 @@ func (x *SetStrategyRequest) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *SetStrategyRequest) GetBatchSize() int32 {
+	if x != nil {
+		return x.BatchSize
+	}
+	return 0
 }
 
 // SetStrategyResponse is a response returned by SetStrategy.
@@ -2813,13 +2833,15 @@ const file_rpc_proto_rawDesc = "" +
 	"\x04mode\x18\x02 \x01(\x0e2\x12.autoroll.rpc.ModeR\x04mode\x12\x12\n" +
 	"\x04user\x18\x03 \x01(\tR\x04user\x12.\n" +
 	"\x04time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\xbf\x01\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\xde\x01\n" +
 	"\x0eStrategyChange\x12\x1b\n" +
 	"\troller_id\x18\x01 \x01(\tR\brollerId\x122\n" +
 	"\bstrategy\x18\x02 \x01(\x0e2\x16.autoroll.rpc.StrategyR\bstrategy\x12\x12\n" +
 	"\x04user\x18\x03 \x01(\tR\x04user\x12.\n" +
 	"\x04time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\x91\x04\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"batch_size\x18\x06 \x01(\x05R\tbatchSize\"\x91\x04\n" +
 	"\n" +
 	"ManualRoll\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
@@ -2890,11 +2912,13 @@ const file_rpc_proto_rawDesc = "" +
 	"\x16GetModeHistoryResponse\x122\n" +
 	"\ahistory\x18\x01 \x03(\v2\x18.autoroll.rpc.ModeChangeR\ahistory\x12\x1f\n" +
 	"\vnext_offset\x18\x02 \x01(\x05R\n" +
-	"nextOffset\"\x7f\n" +
+	"nextOffset\"\x9e\x01\n" +
 	"\x12SetStrategyRequest\x12\x1b\n" +
 	"\troller_id\x18\x01 \x01(\tR\brollerId\x122\n" +
 	"\bstrategy\x18\x02 \x01(\x0e2\x16.autoroll.rpc.StrategyR\bstrategy\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"K\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x12\x1d\n" +
+	"\n" +
+	"batch_size\x18\x05 \x01(\x05R\tbatchSize\"K\n" +
 	"\x13SetStrategyResponse\x124\n" +
 	"\x06status\x18\x01 \x01(\v2\x1c.autoroll.rpc.AutoRollStatusR\x06status\"P\n" +
 	"\x19GetStrategyHistoryRequest\x12\x1b\n" +

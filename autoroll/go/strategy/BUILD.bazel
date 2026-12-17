@@ -13,7 +13,6 @@ go_library(
         "//autoroll/go/revision",
         "//go/ds",
         "//go/skerr",
-        "//go/util",
         "@com_google_cloud_go_datastore//:datastore",
     ],
 )

@@ -11,7 +11,6 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//autoroll/go/modes",
-        "//autoroll/go/strategy",
         "//autoroll/go/time_window",
         "//go/cipd",
         "//go/deepequal",

@@ -40,6 +40,7 @@ import {
   SetModeResponse,
   SetStrategyResponse,
   Strategy,
+  StrategyChange,
   TryJob,
   TryJob_Result,
 } from '../rpc';
@@ -323,15 +324,15 @@ export class ARBStatusSk extends ElementSk {
           </td>
         </tr>
         <tr>
-          <td class="nowrap">Strategy for choosing next roll revision:</td>
+          <td class="nowrap">Batch size:</td>
           <td class="nowrap unknown">
-            <span class="big">${ele.status.strategy?.strategy
-              .toLowerCase()
-              .replace('_', ' ')}</span>
+            <span class="big"
+              >${ele.formatBatchSize(ele.effectiveBatchSize(ele.status.strategy))}</span
+            >
             <br/>
             Set by ${ele.status.strategy?.user}
             ${
-              ele.status.mode
+              ele.status.strategy
                 ? html`(<human-date-sk
                       .date="${ele.status.strategy?.time}"
                       .diff="${true}"></human-date-sk
@@ -342,11 +343,12 @@ export class ARBStatusSk extends ElementSk {
             <br/>
             <a href="/r/${ele.roller}/strategy-history" class="small"><button>History</button></a>
             <button
-                @click="${() => {
-                  ele.strategyChangeDialog();
-                }}"
-                ?disabled="${!ele.editRights || ele.strategyChangePending}"
-                >Update</button>
+              @click="${() => {
+                ele.strategyChangeDialog();
+              }}"
+              ?disabled="${!ele.editRights || ele.strategyChangePending}">
+              Update
+            </button>
           </td>
         </tr>
         <tr>
@@ -554,23 +556,19 @@ export class ARBStatusSk extends ElementSk {
     }}">Submit</button>
   </dialog>
   <dialog id="strategyChangeDialog" class=surface-themes-sk>
-    <h2>Update Strategy</h2>
+    <h2>Update Batch Size</h2>
     <table>
       <tr>
-        <td>Strategy:</td>
+        <td>Batch size:</td>
         <td>
-          <select id="strategySelect">
-            ${Object.keys(Strategy).map(
-              (strategy: string) => html`
-                <option
-                  value="${strategy}"
-                  ?selected="${strategy === ele.status?.strategy?.strategy}"
-                  title="${ele.strategyTooltip(Strategy[<keyof typeof Strategy>strategy])}">
-                  ${strategy.toLowerCase().replace('_', ' ')}
-                </option>
-              `
-            )}
-          </select>
+          <input
+            id="batchSizeInput"
+            type="number"
+            min="0"
+            max="2147483647"
+            step="1"
+            required />
+          <span class="small">(0 = unlimited)</span>
         </td>
       </tr>
       <tr>
@@ -710,28 +708,46 @@ export class ARBStatusSk extends ElementSk {
   }
 
   private strategyChangeDialog() {
+    const batchSizeInput = $$<HTMLInputElement>('#batchSizeInput', this);
+    if (batchSizeInput) {
+      batchSizeInput.value = String(this.effectiveBatchSize(this.status?.strategy));
+    }
     $$<HTMLDialogElement>('#strategyChangeDialog', this)!.showModal();
   }
 
   private changeStrategy(submit: boolean) {
-    $$<HTMLDialogElement>('#strategyChangeDialog', this)!.close();
-    const strategySelect = <HTMLSelectElement>$$('#strategySelect');
-    const strategyChangeMsgInput = <HTMLInputElement>$$('#strategyChangeMsgInput');
+    const batchSizeInput = $$<HTMLInputElement>('#batchSizeInput', this);
+    const strategyChangeMsgInput = $$<HTMLTextAreaElement>('#strategyChangeMsgInput', this);
     if (!submit) {
-      if (!!strategySelect && !!this.status?.strategy) {
-        strategySelect.value = this.status?.strategy.strategy;
+      $$<HTMLDialogElement>('#strategyChangeDialog', this)!.close();
+      if (batchSizeInput) {
+        batchSizeInput.value = String(this.effectiveBatchSize(this.status?.strategy));
       }
       return;
     }
-    if (!strategyChangeMsgInput || !strategySelect) {
+    if (!strategyChangeMsgInput || !batchSizeInput) {
       return;
     }
+    if (!batchSizeInput.reportValidity()) {
+      return;
+    }
+    const batchSize = Number(batchSizeInput.value);
+    if (
+      batchSizeInput.value.trim() === '' ||
+      !Number.isInteger(batchSize) ||
+      batchSize < 0 ||
+      batchSize > 2147483647
+    ) {
+      return;
+    }
+    $$<HTMLDialogElement>('#strategyChangeDialog', this)!.close();
     this.strategyChangePending = true;
     this.rpc
       .setStrategy({
+        batchSize: batchSize,
         message: strategyChangeMsgInput.value,
         rollerId: this.roller,
-        strategy: Strategy[<keyof typeof Strategy>strategySelect.value],
+        strategy: this.legacyStrategyForBatchSize(batchSize),
       })
       .then(
         (resp: SetStrategyResponse) => {
@@ -741,9 +757,7 @@ export class ARBStatusSk extends ElementSk {
         },
         () => {
           this.strategyChangePending = false;
-          if (this.status?.strategy?.strategy) {
-            strategySelect!.value = this.status.strategy.strategy;
-          }
+          batchSizeInput.value = String(this.effectiveBatchSize(this.status?.strategy));
           this._render();
         }
       );
@@ -938,17 +952,41 @@ export class ARBStatusSk extends ElementSk {
     }
   }
 
-  private strategyTooltip(strategy: Strategy): string {
-    switch (strategy) {
-      case Strategy.BATCH:
-        return 'BATCH rolls all new revisions in a single CL';
-      case Strategy.N_BATCH:
-        return 'N_BATCH rolls multiple new revisions in a single CL with a limit on the number of revisions';
-      case Strategy.SINGLE:
-        return 'SINGLE rolls one revision per CL';
-      default:
-        return '';
+  private effectiveBatchSize(sc?: StrategyChange): number {
+    if (!sc) {
+      return 0;
     }
+    if (sc.batchSize && sc.batchSize > 0) {
+      return sc.batchSize;
+    }
+    switch (sc.strategy) {
+      case Strategy.SINGLE:
+        return 1;
+      case Strategy.N_BATCH:
+        return 5;
+      default:
+        return 0;
+    }
+  }
+
+  private formatBatchSize(batchSize: number): string {
+    if (batchSize <= 0) {
+      return 'unlimited';
+    }
+    if (batchSize === 1) {
+      return '1 revision';
+    }
+    return `${batchSize} revisions`;
+  }
+
+  private legacyStrategyForBatchSize(batchSize: number): Strategy {
+    if (batchSize <= 0) {
+      return Strategy.BATCH;
+    }
+    if (batchSize === 1) {
+      return Strategy.SINGLE;
+    }
+    return Strategy.N_BATCH;
   }
 
   private reloadChanged() {

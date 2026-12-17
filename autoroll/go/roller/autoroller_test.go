@@ -17,19 +17,28 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.skia.org/infra/autoroll/go/codereview"
+	"go.skia.org/infra/autoroll/go/commit_msg"
 	"go.skia.org/infra/autoroll/go/config"
 	"go.skia.org/infra/autoroll/go/manual"
 	manual_mocks "go.skia.org/infra/autoroll/go/manual/mocks"
 	"go.skia.org/infra/autoroll/go/modes"
 	modes_mocks "go.skia.org/infra/autoroll/go/modes/mocks"
+	arb_notifier "go.skia.org/infra/autoroll/go/notifier"
 	"go.skia.org/infra/autoroll/go/recent_rolls"
+	recent_rolls_mocks "go.skia.org/infra/autoroll/go/recent_rolls/mocks"
+	"go.skia.org/infra/autoroll/go/repo_manager"
 	"go.skia.org/infra/autoroll/go/revision"
 	"go.skia.org/infra/autoroll/go/roller_cleanup"
 	roller_cleanup_mocks "go.skia.org/infra/autoroll/go/roller_cleanup/mocks"
+	"go.skia.org/infra/autoroll/go/state_machine"
 	"go.skia.org/infra/autoroll/go/status"
+	"go.skia.org/infra/autoroll/go/strategy"
+	strategy_mocks "go.skia.org/infra/autoroll/go/strategy/mocks"
+	unthrottle_mocks "go.skia.org/infra/autoroll/go/unthrottle/mocks"
 	"go.skia.org/infra/go/depot_tools"
 	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/gcs"
+	"go.skia.org/infra/go/gcs/mem_gcsclient"
 	"go.skia.org/infra/go/gerrit"
 	gerrit_mocks "go.skia.org/infra/go/gerrit/mocks"
 	"go.skia.org/infra/go/git/git_common"
@@ -545,5 +554,346 @@ func TestHandleManualRolls_SkipsNoOpPut(t *testing.T) {
 		require.NoError(t, r.handleManualRolls(ctx))
 		require.Equal(t, manual.STATUS_STARTED, req.Status)
 		require.Equal(t, gerritURL+"/c/126", req.Url)
+	})
+}
+
+type fakeUpdateRepoManager struct {
+	repo_manager.RepoManager
+	lastRollRev     *revision.Revision
+	tipRev          *revision.Revision
+	notRolledRevs   []*revision.Revision
+	createRollCalls int
+}
+
+func (f *fakeUpdateRepoManager) Update(
+	context.Context,
+) (*revision.Revision, *revision.Revision, []*revision.Revision, error) {
+	return f.lastRollRev, f.tipRev, f.notRolledRevs, nil
+}
+
+func (f *fakeUpdateRepoManager) CreateNewRoll(
+	_ context.Context,
+	_, _ *revision.Revision,
+	_ []*revision.Revision,
+	_ []string,
+	_, _ bool,
+	_ string,
+) (int64, error) {
+	f.createRollCalls++
+	return 0, errors.New("unexpected CreateNewRoll")
+}
+
+type memStatusDB struct {
+	st *status.AutoRollStatus
+}
+
+func (m *memStatusDB) Get(context.Context, string) (*status.AutoRollStatus, error) {
+	return m.st, nil
+}
+
+func (m *memStatusDB) Set(_ context.Context, _ string, st *status.AutoRollStatus) error {
+	m.st = st
+	return nil
+}
+
+func (m *memStatusDB) Close() error { return nil }
+
+type tickTestHarness struct {
+	roller           *AutoRoller
+	rm               *fakeUpdateRepoManager
+	curMode          modes.Mode
+	curBatchSize     int
+	pendingBatchSize int
+}
+
+func newTickTestHarness(
+	t *testing.T,
+	initialMode modes.Mode,
+	initialBatchSize int,
+	lastRollRev *revision.Revision,
+	notRolledRevs []*revision.Revision,
+) *tickTestHarness {
+	t.Helper()
+	ctx := context.Background()
+	const rollerName = "test-roller"
+
+	rm := &fakeUpdateRepoManager{
+		lastRollRev:   lastRollRev,
+		tipRev:        notRolledRevs[0],
+		notRolledRevs: notRolledRevs,
+	}
+	h := &tickTestHarness{
+		rm:               rm,
+		curMode:          initialMode,
+		curBatchSize:     initialBatchSize,
+		pendingBatchSize: initialBatchSize,
+	}
+
+	mockGerrit := gerrit_mocks.NewGerritInterface(t)
+	mockGerrit.On("GetUserEmail", testutils.AnyContext).Return("roller@example.com", nil).Once()
+	mockGerrit.On("Config").Return(gerrit.ConfigAndroid).Maybe()
+	mockGerrit.On("GetRepoUrl").Return("https://fake.googlesource.com").Maybe()
+	cr, err := codereview.NewGerrit(&config.GerritConfig{
+		Url:     "https://fake-review.googlesource.com",
+		Project: "fake-project",
+		Config:  config.GerritConfig_ANDROID,
+	}, mockGerrit, mockhttpclient.NewURLMock().Client())
+	require.NoError(t, err)
+
+	gcsClient := mem_gcsclient.New("test-bucket")
+	newThrottler := func(name string) *state_machine.Throttler {
+		key := rollerName + "/" + name
+		th, err := state_machine.NewThrottler(ctx, gcsClient, key, time.Hour, 5)
+		require.NoError(t, err)
+		return th
+	}
+	notifier, err := arb_notifier.New(ctx, "child", "parent", "", nil, nil, nil, nil)
+	require.NoError(t, err)
+	statusCache, err := status.NewCache(ctx, &memStatusDB{}, rollerName)
+	require.NoError(t, err)
+
+	mockRecentDB := recent_rolls_mocks.NewDB(t)
+	mockRecentDB.On("GetRolls", testutils.AnyContext, rollerName, "").
+		Return(nil, "", nil).Once()
+	recent, err := recent_rolls.NewRecentRolls(ctx, mockRecentDB, rollerName)
+	require.NoError(t, err)
+
+	mockCleanup := roller_cleanup_mocks.NewDB(t)
+	mockCleanup.On("History", testutils.AnyContext, rollerName, 1).Return(nil, nil).Maybe()
+
+	mockThrottle := unthrottle_mocks.NewThrottle(t)
+	mockThrottle.On("Get", testutils.AnyContext, rollerName).Return(false, nil).Maybe()
+
+	mockModes := modes_mocks.NewModeHistory(t)
+	mockModes.On("Update", testutils.AnyContext).Return(nil).Maybe()
+	mockModes.On("CurrentMode").Return(func() *modes.ModeChange {
+		return &modes.ModeChange{Mode: h.curMode}
+	}).Maybe()
+
+	mockStrategy := strategy_mocks.NewStrategyHistory(t)
+	mockStrategy.On("CurrentStrategy").Return(func() *strategy.StrategyChange {
+		return &strategy.StrategyChange{BatchSize: h.curBatchSize}
+	}).Maybe()
+	mockStrategy.On("Update", testutils.AnyContext).Return(func(context.Context) error {
+		h.curBatchSize = h.pendingBatchSize
+		return nil
+	}).Maybe()
+
+	strat, err := strategy.GetNextRollStrategy(initialBatchSize)
+	require.NoError(t, err)
+	nextRollRev := strat.GetNextRollRev(notRolledRevs)
+	if nextRollRev == nil {
+		nextRollRev = lastRollRev
+	}
+
+	commitMsgBuilder, err := commit_msg.NewBuilder(
+		&config.CommitMsgConfig{BuiltIn: config.CommitMsgConfig_DEFAULT},
+		"child", "parent", "https://autoroll.skia.org", "", "", nil)
+	require.NoError(t, err)
+
+	metricTags := map[string]string{"roller": t.Name()}
+	r := &AutoRoller{
+		cfg: &config.Config{
+			RollerName:       rollerName,
+			ChildDisplayName: "child",
+		},
+		cleanup:               mockCleanup,
+		codereview:            cr,
+		commitMsgBuilder:      commitMsgBuilder,
+		dryRunSuccessThrottle: newThrottler("dry_run_success"),
+		failureThrottle:       newThrottler("failure"),
+		lastRollRev:           lastRollRev,
+		modeHistory:           mockModes,
+		nextRollRev:           nextRollRev,
+		notifier:              notifier,
+		notRolledRevs:         notRolledRevs,
+		recent:                recent,
+		reportedRevs:          map[string]time.Time{},
+		rm:                    rm,
+		roller:                rollerName,
+		rollUploadAttempts:    metrics2.GetCounter("test_roll_upload_attempts", metricTags),
+		rollUploadFailures:    metrics2.GetCounter("test_roll_upload_failures", metricTags),
+		safetyThrottle:        newThrottler("safety"),
+		status:                statusCache,
+		batchSize:             initialBatchSize,
+		strategy:              strat,
+		strategyHistory:       mockStrategy,
+		successThrottle:       newThrottler("success"),
+		throttle:              mockThrottle,
+		tipRev:                notRolledRevs[0],
+		uploadFailureThrottle: newThrottler("upload_failure"),
+	}
+	sm, err := state_machine.New(ctx, r, notifier, gcsClient, rollerName)
+	require.NoError(t, err)
+	r.sm = sm
+	h.roller = r
+	return h
+}
+
+// TestUpdateRepos_BlockedBatchWindow verifies that when all revisions within
+// the configured batch size are invalid while newer valid revisions exist,
+// UpdateRepos updates roller revision state without failing transitions so
+// F_WAIT_FOR_LAND / F_CLOSE_STOPPED do not deadlock and UI shows invalid revs
+func TestUpdateRepos_BlockedBatchWindow(t *testing.T) {
+	ctx := context.Background()
+	revPrev := &revision.Revision{Id: "R_prev"}
+	rev0 := &revision.Revision{Id: "R0"}
+	rev1Invalid := &revision.Revision{Id: "R1", InvalidReason: "broken"}
+	rev2Valid := &revision.Revision{Id: "R2"}
+
+	rm := &fakeUpdateRepoManager{
+		lastRollRev:   rev0,
+		tipRev:        rev2Valid,
+		notRolledRevs: []*revision.Revision{rev2Valid, rev1Invalid},
+	}
+	r := &AutoRoller{
+		cfg:           &config.Config{RollerName: "test-roller"},
+		rm:            rm,
+		batchSize:     1,
+		strategy:      strategy.StrategyBatchSize(1),
+		lastRollRev:   revPrev,
+		nextRollRev:   revPrev,
+		tipRev:        revPrev,
+		notRolledRevs: []*revision.Revision{rev0},
+		reportedRevs:  map[string]time.Time{},
+	}
+
+	require.NoError(t, r.UpdateRepos(ctx))
+	require.Equal(t, "R0", r.lastRollRev.Id)
+	require.Equal(t, "R0", r.nextRollRev.Id)
+	require.Equal(t, "R2", r.tipRev.Id)
+	require.Len(t, r.notRolledRevs, 2)
+	require.Equal(t, "broken", r.notRolledRevs[1].InvalidReason)
+	rolledPast, err := r.RolledPast(ctx, rev0)
+	require.NoError(t, err)
+	require.True(t, rolledPast)
+
+	// Once a valid revision enters the window, nextRollRev advances to R1
+	rev1Valid := &revision.Revision{Id: "R1"}
+	rm.notRolledRevs = []*revision.Revision{rev2Valid, rev1Valid}
+	require.NoError(t, r.UpdateRepos(ctx))
+	require.Equal(t, "R1", r.nextRollRev.Id)
+}
+
+// TestTick_BlockedBatchWindow verifies Tick surfaces a blocked batch window in
+// idle states, omits it when stopped, and keeps all-invalid queues non-error
+func TestTick_BlockedBatchWindow(t *testing.T) {
+	ctx := context.Background()
+	rev0 := &revision.Revision{Id: "R0"}
+	rev1Invalid := &revision.Revision{Id: "R1", InvalidReason: "broken"}
+	rev2Valid := &revision.Revision{Id: "R2"}
+	notRolled := []*revision.Revision{rev2Valid, rev1Invalid}
+
+	t.Run("normal idle surfaces blocked error", func(t *testing.T) {
+		h := newTickTestHarness(t, modes.ModeRunning, 1, rev0, notRolled)
+		err := h.roller.Tick(ctx)
+		require.ErrorContains(t, err, "batch size 1")
+		require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+		require.Contains(t, h.roller.status.Get().Error, "batch size 1")
+		require.Equal(t, 0, h.rm.createRollCalls)
+	})
+
+	t.Run("dry run idle surfaces blocked error", func(t *testing.T) {
+		h := newTickTestHarness(t, modes.ModeDryRun, 1, rev0, notRolled)
+		// Tick 1 transitions S_NORMAL_IDLE -> S_DRY_RUN_IDLE via F_NOOP and
+		// still surfaces the blocked batch window from startup state
+		err := h.roller.Tick(ctx)
+		require.ErrorContains(t, err, "batch size 1")
+		require.Equal(t, state_machine.S_DRY_RUN_IDLE, h.roller.sm.Current())
+		require.Contains(t, h.roller.status.Get().Error, "batch size 1")
+		// Tick 2 runs F_UPDATE_REPOS in S_DRY_RUN_IDLE and keeps surfacing it
+		err = h.roller.Tick(ctx)
+		require.ErrorContains(t, err, "batch size 1")
+		require.Equal(t, state_machine.S_DRY_RUN_IDLE, h.roller.sm.Current())
+		require.Contains(t, h.roller.status.Get().Error, "batch size 1")
+		require.Equal(t, 0, h.rm.createRollCalls)
+	})
+
+	t.Run("stopped does not surface blocked error", func(t *testing.T) {
+		h := newTickTestHarness(t, modes.ModeStopped, 1, rev0, notRolled)
+		// Tick 1 transitions S_NORMAL_IDLE -> S_STOPPED; Tick 2 runs UpdateRepos
+		// while stopped without failing Tick
+		require.NoError(t, h.roller.Tick(ctx))
+		require.Equal(t, state_machine.S_STOPPED, h.roller.sm.Current())
+		require.NoError(t, h.roller.Tick(ctx))
+		require.Equal(t, state_machine.S_STOPPED, h.roller.sm.Current())
+		require.Equal(t, "R0", h.roller.nextRollRev.Id)
+		require.Empty(t, h.roller.status.Get().Error)
+		require.Equal(t, 0, h.rm.createRollCalls)
+	})
+
+	t.Run("all invalid revisions stay non-error", func(t *testing.T) {
+		rev2Invalid := &revision.Revision{Id: "R2", InvalidReason: "no cipd"}
+		allInvalid := []*revision.Revision{rev2Invalid, rev1Invalid}
+		for _, bs := range []int{0, 1} {
+			h := newTickTestHarness(t, modes.ModeRunning, bs, rev0, allInvalid)
+			require.NoError(t, h.roller.Tick(ctx))
+			require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+			require.Empty(t, h.roller.status.Get().Error)
+			require.Equal(t, 0, h.rm.createRollCalls)
+		}
+	})
+}
+
+// TestTick_BatchSizeChangeRecomputesNextRollRev verifies changing BatchSize in
+// Tick recomputes nextRollRev before F_NOOP or F_UPLOAD_ROLL transitions that
+// skip UpdateRepos
+func TestTick_BatchSizeChangeRecomputesNextRollRev(t *testing.T) {
+	ctx := context.Background()
+	rev0 := &revision.Revision{Id: "R0"}
+	rev1Invalid := &revision.Revision{Id: "R1", InvalidReason: "broken"}
+	rev2Valid := &revision.Revision{Id: "R2"}
+	notRolled := []*revision.Revision{rev2Valid, rev1Invalid}
+
+	t.Run("increase batch size from stopped clears stale blocked state", func(t *testing.T) {
+		h := newTickTestHarness(t, modes.ModeStopped, 1, rev0, notRolled)
+		require.NoError(t, h.roller.Tick(ctx))
+		require.NoError(t, h.roller.Tick(ctx))
+		require.Equal(t, state_machine.S_STOPPED, h.roller.sm.Current())
+		require.Equal(t, "R0", h.roller.nextRollRev.Id)
+
+		// Resume with unlimited batch size; S_STOPPED -> S_NORMAL_IDLE is F_NOOP
+		h.curMode = modes.ModeRunning
+		h.pendingBatchSize = 0
+		require.NoError(t, h.roller.Tick(ctx))
+		require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+		require.Equal(t, "R2", h.roller.nextRollRev.Id)
+		require.Empty(t, h.roller.status.Get().Error)
+	})
+
+	t.Run("decrease batch size while idle blocks upload", func(t *testing.T) {
+		h := newTickTestHarness(t, modes.ModeRunning, 0, rev0, notRolled)
+		require.Equal(t, "R2", h.roller.nextRollRev.Id)
+
+		// Tightening to batch size 1 must prevent S_NORMAL_IDLE -> F_UPLOAD_ROLL
+		h.pendingBatchSize = 1
+		err := h.roller.Tick(ctx)
+		require.ErrorContains(t, err, "batch size 1")
+		require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+		require.Equal(t, "R0", h.roller.nextRollRev.Id)
+		require.Contains(t, h.roller.status.Get().Error, "batch size 1")
+		require.Equal(t, 0, h.rm.createRollCalls)
+	})
+
+	t.Run("decrease batch size from stopped blocks upload after resume", func(t *testing.T) {
+		h := newTickTestHarness(t, modes.ModeStopped, 0, rev0, notRolled)
+		require.NoError(t, h.roller.Tick(ctx))
+		require.Equal(t, state_machine.S_STOPPED, h.roller.sm.Current())
+		require.Equal(t, "R2", h.roller.nextRollRev.Id)
+
+		// Resume and tighten to batch size 1 in the same tick; neither F_NOOP nor
+		// the following idle tick may upload across invalid R1
+		h.curMode = modes.ModeRunning
+		h.pendingBatchSize = 1
+		err := h.roller.Tick(ctx)
+		require.ErrorContains(t, err, "batch size 1")
+		require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+		require.Equal(t, "R0", h.roller.nextRollRev.Id)
+		require.Equal(t, 0, h.rm.createRollCalls)
+
+		err = h.roller.Tick(ctx)
+		require.ErrorContains(t, err, "batch size 1")
+		require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+		require.Equal(t, 0, h.rm.createRollCalls)
 	})
 }

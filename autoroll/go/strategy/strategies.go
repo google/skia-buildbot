@@ -31,28 +31,57 @@ type NextRollStrategy interface {
 	GetNextRollRev([]*revision.Revision) *revision.Revision
 }
 
-// Return the NextRollStrategy indicated by the given string.
-func GetNextRollStrategy(strategy string) (NextRollStrategy, error) {
-	switch strategy {
-	case ROLL_STRATEGY_BATCH:
-		return StrategyBatch(), nil
-	case ROLL_STRATEGY_N_BATCH:
-		return StrategyNBatch(), nil
+// batchSizeForLegacyStrategy maps a legacy strategy name to its historical
+// batch size (0 means unlimited)
+func batchSizeForLegacyStrategy(s string) int {
+	switch s {
 	case ROLL_STRATEGY_SINGLE:
-		return StrategySingle(), nil
+		return 1
+	case ROLL_STRATEGY_N_BATCH:
+		return N_REVISIONS
 	default:
-		return nil, fmt.Errorf("Unknown roll strategy %q", strategy)
+		return 0
 	}
 }
 
-// batchStrategy is a NextRollStrategy which always rolls to HEAD of a given branch.
-type batchStrategy struct{}
+// legacyStrategyForBatchSize maps a batch size back to a legacy strategy name
+// so older backend instances can still parse StrategyChange during rollout
+func legacyStrategyForBatchSize(batchSize int) string {
+	switch {
+	case batchSize <= 0:
+		return ROLL_STRATEGY_BATCH
+	case batchSize == 1:
+		return ROLL_STRATEGY_SINGLE
+	default:
+		return ROLL_STRATEGY_N_BATCH
+	}
+}
+
+// GetNextRollStrategy returns a NextRollStrategy for the given batch size
+// (0 means unlimited).
+func GetNextRollStrategy(batchSize int) (NextRollStrategy, error) {
+	if batchSize < 0 {
+		return nil, fmt.Errorf("Invalid batch size %d; must be >= 0", batchSize)
+	}
+	return StrategyBatchSize(batchSize), nil
+}
+
+// batchStrategy is a NextRollStrategy which rolls at most batchSize revisions
+// (or all available revisions when batchSize == 0).
+type batchStrategy struct {
+	batchSize int
+}
 
 // See documentation for NextRollStrategy interface.
 func (s *batchStrategy) GetNextRollRev(notRolled []*revision.Revision) *revision.Revision {
-	// Revisions are listed in reverse chronological order. Return the first
-	// one which is not marked invalid.
-	for _, rev := range notRolled {
+	// Revisions are listed in reverse chronological order. Restrict candidates
+	// strictly to the oldest batchSize revisions so invalid revisions never
+	// cause the roller to silently exceed the configured batch size.
+	candidates := notRolled
+	if s.batchSize > 0 && len(notRolled) > s.batchSize {
+		candidates = notRolled[len(notRolled)-s.batchSize:]
+	}
+	for _, rev := range candidates {
 		if rev.InvalidReason == "" {
 			return rev
 		}
@@ -60,51 +89,25 @@ func (s *batchStrategy) GetNextRollRev(notRolled []*revision.Revision) *revision
 	return nil
 }
 
-// StrategyBatch returns a NextRollStrategy which always rolls to HEAD of a given branch.
-func StrategyBatch() NextRollStrategy {
-	return &batchStrategy{}
+// StrategyBatchSize returns a NextRollStrategy which rolls at most batchSize
+// revisions (0 means unlimited).
+func StrategyBatchSize(batchSize int) NextRollStrategy {
+	return &batchStrategy{batchSize: batchSize}
 }
 
-// nBatchStrategy is a NextRollStrategy which always rolls to maximum N Revisions of a
-// given branch.
-type nBatchStrategy struct{}
-
-// See documentation for NextRollStrategy interface.
-func (s *nBatchStrategy) GetNextRollRev(notRolled []*revision.Revision) *revision.Revision {
-	idx := 0
-	if len(notRolled) > N_REVISIONS {
-		idx = len(notRolled) - N_REVISIONS
-	}
-	return StrategyBatch().GetNextRollRev(notRolled[idx:])
+// StrategyBatch returns a NextRollStrategy which always rolls to HEAD of a given branch.
+func StrategyBatch() NextRollStrategy {
+	return StrategyBatchSize(0)
 }
 
 // StrategyNBatch returns a NextRollStrategy which always rolls to maximum N Revisions of a
 // given branch.
 func StrategyNBatch() NextRollStrategy {
-	return &nBatchStrategy{}
-}
-
-// singleStrategy is a NextRollStrategy which rolls toward HEAD of a given branch, one
-// Revision at a time.
-type singleStrategy struct{}
-
-// See documentation for NextRollStrategy interface.
-func (s *singleStrategy) GetNextRollRev(notRolled []*revision.Revision) *revision.Revision {
-	// TODO(borenet): This violates the assumption that we roll exactly
-	// one Revision at a time; if the first N Revisions are invalid, we'll
-	// roll N+1 Revisions. I think this is what we want, to prevent the
-	// roller getting stuck forever on an invalid Revision, but I'm not
-	// 100% sure.
-	for i := len(notRolled) - 1; i >= 0; i-- {
-		if notRolled[i].InvalidReason == "" {
-			return notRolled[i]
-		}
-	}
-	return nil
+	return StrategyBatchSize(N_REVISIONS)
 }
 
 // StrategySingle returns a NextRollStrategy which rolls toward HEAD of a given branch,
 // one Revision at a time.
 func StrategySingle() NextRollStrategy {
-	return &singleStrategy{}
+	return StrategyBatchSize(1)
 }
