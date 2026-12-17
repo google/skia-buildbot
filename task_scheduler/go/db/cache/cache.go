@@ -517,7 +517,7 @@ type jobCache struct {
 
 	modified map[string]*types.Job
 	modMtx   sync.Mutex
-	onModFn  func()
+	onModFn  func([]*types.Job)
 
 	lastUpdated time.Time
 }
@@ -825,10 +825,10 @@ func (c *jobCache) LastUpdated() time.Time {
 }
 
 // NewJobCache returns a local cache which provides more convenient views of
-// job data than the database can provide. The last parameter is a callback
-// function which is called when modified tasks are received from the DB. This
-// is used for testing.
-func NewJobCache(ctx context.Context, d db.JobReader, timeWindow window.Window, onModifiedJobs func()) (JobCache, error) {
+// job data than the database can provide. If non-nil, onModifiedJobs is called
+// synchronously on the ModifiedJobsCh reader goroutine with copies of the
+// modified jobs whenever updates arrive, so callers should not block.
+func NewJobCache(ctx context.Context, d db.JobReader, timeWindow window.Window, onModifiedJobs func([]*types.Job)) (JobCache, error) {
 	mod := d.ModifiedJobsCh(ctx)
 	jobs, err := db.GetJobsFromWindow(ctx, d, timeWindow)
 	if err != nil {
@@ -872,7 +872,11 @@ func NewJobCache(ctx context.Context, d db.JobReader, timeWindow window.Window, 
 			}
 			c.modMtx.Unlock()
 			if c.onModFn != nil {
-				c.onModFn()
+				copies := make([]*types.Job, len(jobs))
+				for i, job := range jobs {
+					copies[i] = job.Copy()
+				}
+				c.onModFn(copies)
 			}
 		}
 		sklog.Warning("Modified jobs channel closed; is this expected?")

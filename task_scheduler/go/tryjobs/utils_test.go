@@ -25,7 +25,6 @@ import (
 	cacher_mocks "go.skia.org/infra/task_scheduler/go/cacher/mocks"
 	"go.skia.org/infra/task_scheduler/go/db/cache"
 	"go.skia.org/infra/task_scheduler/go/db/memory"
-	tcc_mocks "go.skia.org/infra/task_scheduler/go/task_cfg_cache/mocks"
 	tcc_testutils "go.skia.org/infra/task_scheduler/go/task_cfg_cache/testutils"
 	"go.skia.org/infra/task_scheduler/go/types"
 	"go.skia.org/infra/task_scheduler/go/window"
@@ -96,10 +95,14 @@ var (
 // setup prepares the tests to run. Returns the created temporary dir,
 // TryJobIntegrator instance, and URLMock instance.
 func setup(t sktest.TestingT) (context.Context, *TryJobIntegrator, *mockhttpclient.URLMock, *mocks.BuildBucketInterface, *pubsub_mocks.Topic) {
+	ctx, integrator, mock, bbMock, pubsubTopic, _ := setupWithModifiedJobs(t)
+	return ctx, integrator, mock, bbMock, pubsubTopic
+}
+
+func setupWithModifiedJobs(t sktest.TestingT) (context.Context, *TryJobIntegrator, *mockhttpclient.URLMock, *mocks.BuildBucketInterface, *pubsub_mocks.Topic, func(context.Context)) {
 	ctx := context.WithValue(context.Background(), now.ContextKey, ts)
 
 	// Set up other TryJobIntegrator inputs.
-	taskCfgCache := tcc_mocks.FixedTasksCfg(tcc_testutils.TasksCfg1)
 	d := memory.NewInMemoryDB()
 	mock := mockhttpclient.NewURLMock()
 	projectRepoMapping := map[string]string{
@@ -130,15 +133,29 @@ func setup(t sktest.TestingT) (context.Context, *TryJobIntegrator, *mockhttpclie
 	}
 	window, err := window.New(ctx, time.Hour, 100, rm)
 	require.NoError(t, err)
-	jCache, err := cache.NewJobCache(ctx, d, window, nil)
+	var integrator *TryJobIntegrator
+	var reactiveCtx context.Context
+	started := make(chan struct{})
+	jCache, err := cache.NewJobCache(ctx, d, window, func(jobs []*types.Job) {
+		select {
+		case <-started:
+			integrator.HandleModifiedJobs(reactiveCtx, jobs)
+		default:
+		}
+	})
 	require.NoError(t, err)
 	pubsubClient := &pubsub_mocks.Client{}
 	pubsubClient.On("Project").Return(bbPubSubProject)
 	pubsubTopic := &pubsub_mocks.Topic{}
 	pubsubClient.On("TopicInProject", bbPubSubTopic, bbPubSubProject).Return(pubsubTopic, nil)
-	integrator, err := NewTryJobIntegrator(ctx, "skia", "fake-bb-target", BUCKET_TESTING, "fake-server", mock.Client(), d, jCache, projectRepoMapping, rm, taskCfgCache, chr, g, pubsubClient)
+	integrator, err = NewTryJobIntegrator(ctx, "skia", "fake-bb-target", BUCKET_TESTING, "fake-server", mock.Client(), d, jCache, projectRepoMapping, rm, chr, g, pubsubClient)
 	require.NoError(t, err)
-	return ctx, integrator, mock, MockBuildbucket(integrator), pubsubTopic
+	startReactive := func(loopCtx context.Context) {
+		reactiveCtx = loopCtx
+		close(started)
+		go integrator.startJobsLoop(loopCtx)
+	}
+	return ctx, integrator, mock, MockBuildbucket(integrator), pubsubTopic, startReactive
 }
 
 func MockBuildbucket(tj *TryJobIntegrator) *mocks.BuildBucketInterface {

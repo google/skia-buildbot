@@ -7,6 +7,8 @@ go_library(
         "codec.go",
         "errgroup.go",
         "gob.go",
+        "keyed_mutex.go",
+        "ref_counted_cache.go",
         "string_set.go",
         "util.go",
     ],
@@ -26,6 +28,8 @@ go_test(
     srcs = [
         "codec_test.go",
         "gob_test.go",
+        "keyed_mutex_test.go",
+        "ref_counted_cache_test.go",
         "string_set_test.go",
         "util_test.go",
     ],

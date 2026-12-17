@@ -48,7 +48,7 @@ func setupJobs(t *testing.T, now time.Time) (*jobEventDB, db.JobDB, <-chan struc
 		sklog.Fatalf("Failed to create time window: %s", err)
 	}
 	wait := make(chan struct{})
-	jCache, err := cache.NewJobCache(ctx, jdb, w, func() {
+	jCache, err := cache.NewJobCache(ctx, jdb, w, func([]*types.Job) {
 		wait <- struct{}{}
 	})
 	if err != nil {
@@ -397,7 +397,7 @@ func TestOverdueJobSpecMetrics(t *testing.T) {
 		sklog.Fatalf("Failed to create time window: %s", err)
 	}
 	wait := make(chan struct{})
-	jCache, err := cache.NewJobCache(ctx, d, w, func() {
+	jCache, err := cache.NewJobCache(ctx, d, w, func([]*types.Job) {
 		wait <- struct{}{}
 	})
 	if err != nil {

@@ -33,7 +33,7 @@ import (
 	"go.skia.org/infra/task_scheduler/go/db"
 	"go.skia.org/infra/task_scheduler/go/db/cache"
 	"go.skia.org/infra/task_scheduler/go/job_creation/buildbucket_taskbackend"
-	"go.skia.org/infra/task_scheduler/go/task_cfg_cache"
+	"go.skia.org/infra/task_scheduler/go/specs"
 	"go.skia.org/infra/task_scheduler/go/types"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
@@ -85,8 +85,6 @@ const (
 	// buildAlreadyFinishedErr is a substring of the error message returned by
 	// Buildbucket when we call UpdateBuild after the build has finished.
 	buildAlreadyFinishedErr = "cannot update an ended build"
-
-	metricJobQueueLength = "task_scheduler_jc_job_queue_length"
 )
 
 var (
@@ -102,17 +100,20 @@ type TryJobIntegrator struct {
 	buildbucketTarget  string
 	chr                cacher.Cacher
 	db                 db.JobDB
+	finishing          sync.Map
 	gerrit             gerrit.GerritInterface
 	host               string
 	jCache             cache.JobCache
+	nameLocks          *util.KeyedMutex[jobNameKey]
 	projectRepoMapping map[string]string
 	pubsub             pubsub.Client
+	revPins            *util.RefCountedCache[types.RepoState, string]
 	rm                 repograph.Map
-	taskCfgCache       task_cfg_cache.TaskCfgCache
+	starting           sync.Map
 }
 
 // NewTryJobIntegrator returns a TryJobIntegrator instance.
-func NewTryJobIntegrator(ctx context.Context, buildbucketProject, buildbucketTarget, buildbucketBucket, host string, c *http.Client, d db.JobDB, jCache cache.JobCache, projectRepoMapping map[string]string, rm repograph.Map, taskCfgCache task_cfg_cache.TaskCfgCache, chr cacher.Cacher, gerrit gerrit.GerritInterface, pubsubClient pubsub.Client) (*TryJobIntegrator, error) {
+func NewTryJobIntegrator(ctx context.Context, buildbucketProject, buildbucketTarget, buildbucketBucket, host string, c *http.Client, d db.JobDB, jCache cache.JobCache, projectRepoMapping map[string]string, rm repograph.Map, chr cacher.Cacher, gerrit gerrit.GerritInterface, pubsubClient pubsub.Client) (*TryJobIntegrator, error) {
 	rv := &TryJobIntegrator{
 		bb2:                buildbucket.NewClient(c),
 		buildbucketBucket:  buildbucketBucket,
@@ -123,10 +124,11 @@ func NewTryJobIntegrator(ctx context.Context, buildbucketProject, buildbucketTar
 		gerrit:             gerrit,
 		host:               host,
 		jCache:             jCache,
+		nameLocks:          util.NewKeyedMutex[jobNameKey](),
 		projectRepoMapping: projectRepoMapping,
 		pubsub:             pubsubClient,
+		revPins:            util.NewRefCountedCache[types.RepoState, string](),
 		rm:                 rm,
-		taskCfgCache:       taskCfgCache,
 	}
 	return rv, nil
 }
@@ -164,6 +166,10 @@ func (t *TryJobIntegrator) Start(ctx context.Context) {
 	go t.startJobsLoop(ctx)
 }
 
+func isActiveTryJob(job *types.Job) bool {
+	return (job.BuildbucketLeaseKey != 0 || job.BuildbucketToken != "") && job.Status != types.JOB_STATUS_REQUESTED
+}
+
 // getActiveTryJobs returns the active (started but not yet marked as finished
 // in Buildbucket) tryjobs.
 func (t *TryJobIntegrator) getActiveTryJobs(ctx context.Context) ([]*types.Job, error) {
@@ -175,7 +181,7 @@ func (t *TryJobIntegrator) getActiveTryJobs(ctx context.Context) ([]*types.Job, 
 	jobs := t.jCache.GetAllCachedJobs()
 	rv := []*types.Job{}
 	for _, job := range jobs {
-		if (job.BuildbucketLeaseKey != 0 || job.BuildbucketToken != "") && job.Status != types.JOB_STATUS_REQUESTED {
+		if isActiveTryJob(job) {
 			rv = append(rv, job)
 		}
 	}
@@ -298,11 +304,7 @@ func (t *TryJobIntegrator) getRepo(repoUrl string) (*repograph.Graph, error) {
 
 // getRevision obtains the branch name from Gerrit, then retrieves and returns
 // the current commit at the head of that branch.
-func (t *TryJobIntegrator) getRevision(ctx context.Context, repo *repograph.Graph, issue string) (string, error) {
-	issueNum, err := strconv.ParseInt(issue, 10, 64)
-	if err != nil {
-		return "", skerr.Wrapf(err, "failed to parse issue number")
-	}
+func (t *TryJobIntegrator) getRevision(ctx context.Context, repo *repograph.Graph, issueNum int64) (string, error) {
 	changeInfo, err := t.gerrit.GetIssueProperties(ctx, issueNum)
 	if err != nil {
 		return "", skerr.Wrapf(err, "failed to get ChangeInfo")
@@ -351,167 +353,79 @@ func (t *TryJobIntegrator) findJobForBuild(ctx context.Context, id int64) (*type
 	return nil, nil
 }
 
-type jobQueue struct {
-	queue []*types.Job
-	mtx   sync.Mutex
-	m     metrics2.Int64Metric
+type jobNameKey struct {
+	rs   types.RepoState
+	name string
 }
 
-func newJobQueue(rs types.RepoState) *jobQueue {
-	return &jobQueue{
-		queue: make([]*types.Job, 0, 50 /* approximate number of try jobs per RepoState/CL */),
-		m: metrics2.GetInt64Metric(metricJobQueueLength, map[string]string{
-			"repo":      rs.Repo,
-			"revision":  rs.Revision,
-			"issue":     rs.Issue,
-			"patchset":  rs.Patchset,
-			"patchrepo": rs.PatchRepo,
-			"server":    rs.Server,
-		}),
+// HandleModifiedJobs dispatches newly requested try jobs and newly finished
+// active try jobs without blocking on DB or Buildbucket RPCs.
+func (t *TryJobIntegrator) HandleModifiedJobs(ctx context.Context, jobs []*types.Job) {
+	if ctx.Err() != nil {
+		return
 	}
-}
-
-func (q *jobQueue) Enqueue(job *types.Job) {
-	q.mtx.Lock()
-	defer q.mtx.Unlock()
-	// Prevent processing the same job multiple times if it's already queued.
-	// Queue length will max out at the number of try jobs on a given CL, so
-	// this should be significantly less expensive than processing the job
-	// twice.
-	for _, old := range q.queue {
-		if old.Id == job.Id {
-			sklog.Infof("Job %s (build %d) is already queued; skipping.", job.Id, job.BuildbucketBuildId)
-			return
+	var finished []*types.Job
+	for _, job := range jobs {
+		if job.Status == types.JOB_STATUS_REQUESTED {
+			t.dispatchStartJob(ctx, job)
+		} else if isActiveTryJob(job) && job.Done() {
+			finished = append(finished, job)
 		}
 	}
-	q.queue = append(q.queue, job)
-	q.m.Update(int64(len(q.queue)))
-	sklog.Infof("Enqueued job %s (build %d) for %+v, %d others in queue", job.Id, job.BuildbucketBuildId, job.RepoState, len(q.queue))
-}
-
-func (q *jobQueue) Peek() *types.Job {
-	q.mtx.Lock()
-	defer q.mtx.Unlock()
-	return q.queue[0]
-}
-
-func (q *jobQueue) Dequeue(removeJob *types.Job) {
-	q.mtx.Lock()
-	defer q.mtx.Unlock()
-	removeIndex := -1
-	for idx, job := range q.queue {
-		if job.Id == removeJob.Id {
-			removeIndex = idx
-			break
-		}
-	}
-	if removeIndex < 0 {
-		sklog.Errorf("Failed to dequeue Job %s; no longer in queue", removeJob.Id)
-	}
-	q.queue = append(q.queue[:removeIndex], q.queue[removeIndex+1:]...)
-	q.m.Update(int64(len(q.queue)))
-}
-
-func (q *jobQueue) Len() int {
-	q.mtx.Lock()
-	defer q.mtx.Unlock()
-	return len(q.queue)
-}
-
-type jobQueues struct {
-	queues map[types.RepoState]*jobQueue
-	mtx    sync.Mutex
-	workFn func(*types.Job)
-}
-
-func (q *jobQueues) Enqueue(job *types.Job) {
-	sklog.Infof("Enqueue job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-	q.mtx.Lock()
-	defer q.mtx.Unlock()
-	jobQueue, ok := q.queues[job.RepoState]
-	if !ok {
-		sklog.Infof("Creating new queue for job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		jobQueue = newJobQueue(job.RepoState)
-		q.queues[job.RepoState] = jobQueue
-	}
-	jobQueue.Enqueue(job)
-	if !ok {
+	if len(finished) > 0 {
 		go func() {
-			for {
-				job := jobQueue.Peek()
-				// workFn modifies the RepoState to set the actual commit hash
-				// after syncing. We need to grab a copy of it pre-modification
-				// so that we can delete the correct queue when finished.
-				rs := job.RepoState
-				sklog.Infof("Peek job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-				q.workFn(job)
-
-				// Lock the outer mutex before the inner one, to ensure that
-				// no other thread is trying to add to this queue while we're
-				// removing it. Doing so after we're finished removing the queue
-				// will just add a new one, but re-adding the queue after we're
-				// done is fine.
-				q.mtx.Lock()
-				jobQueue.Dequeue(job)
-				if jobQueue.Len() == 0 {
-					sklog.Infof("Deleting empty queue for job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, rs)
-					delete(q.queues, rs)
-					util.LogErr(jobQueue.m.Delete())
-					q.mtx.Unlock()
-					return
-				}
-				q.mtx.Unlock()
+			for _, err := range t.jobsFinished(ctx, finished) {
+				sklog.Error(err)
 			}
 		}()
 	}
 }
 
 func (t *TryJobIntegrator) startJobsLoop(ctx context.Context) {
-	// The code in startJob makes the assumption that we'll come back to the job
-	// and try again if requests to Buildbucket fail for transient-looking
-	// reasons. ModifiedJobsCh only changes when jobs are modified in the
-	// database, so we also need a periodic poll to ensure that we retry any
-	// jobs we failed to start on the first try. A 5-minute period was chosen
-	// because it is short enough not to cause significant lag in handling try
-	// jobs but hopefully long enough that any transient errors are resolved
-	// before we try again.
-	modJobsCh := t.db.ModifiedJobsCh(ctx)
-	ticker := time.NewTicker(time.Minute)
-	tickCh := ticker.C
-	doneCh := ctx.Done()
+	// Periodically sweep for requested jobs that missed a notification or
+	// failed to start due to transient DB or Buildbucket errors.
+	sweepTicker := time.NewTicker(time.Minute)
+	defer sweepTicker.Stop()
 
-	q := &jobQueues{
-		queues: map[types.RepoState]*jobQueue{},
-		workFn: func(job *types.Job) {
-			if err := t.startJob(ctx, job); err != nil {
-				sklog.Errorf("Failed to start job %s (build %d): %s", job.Id, job.BuildbucketBuildId, err)
-			}
-		},
-	}
+	t.startRequestedJobs(ctx)
 	for {
 		select {
-		case jobs := <-modJobsCh:
-			for _, job := range jobs {
-				if job.Status == types.JOB_STATUS_REQUESTED {
-					sklog.Infof("Found job %s (build %d) via modified jobs channel", job.Id, job.BuildbucketBuildId)
-					q.Enqueue(job)
-				}
-			}
-		case <-tickCh:
-			jobs, err := t.jCache.RequestedJobs()
-			if err != nil {
-				sklog.Errorf("failed retrieving Jobs: %s", err)
-			} else {
-				for _, job := range jobs {
-					sklog.Infof("Found job %s (build %d) via periodic DB poll", job.Id, job.BuildbucketBuildId)
-					q.Enqueue(job)
-				}
-			}
-		case <-doneCh:
-			ticker.Stop()
+		case <-sweepTicker.C:
+			t.startRequestedJobs(ctx)
+		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+func (t *TryJobIntegrator) startRequestedJobs(ctx context.Context) {
+	if err := t.jCache.Update(ctx); err != nil {
+		sklog.Errorf("Failed updating job cache: %s", err)
+		return
+	}
+	jobs, err := t.jCache.RequestedJobs()
+	if err != nil {
+		sklog.Errorf("failed retrieving Jobs: %s", err)
+		return
+	}
+	for _, job := range jobs {
+		t.dispatchStartJob(ctx, job)
+	}
+}
+
+func (t *TryJobIntegrator) dispatchStartJob(ctx context.Context, job *types.Job) {
+	// Claim job.Id in t.starting so duplicate ModifiedJobsCh notifications and
+	// periodic sweeps don't launch concurrent startJob goroutines for the same
+	// job.
+	if _, loaded := t.starting.LoadOrStore(job.Id, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer t.starting.Delete(job.Id)
+		if err := t.startJob(ctx, job); err != nil {
+			sklog.Errorf("Failed to start job %s (build %d): %s", job.Id, job.BuildbucketBuildId, err)
+		}
+	}()
 }
 
 func isBuildAlreadyStartedError(err error) bool {
@@ -522,127 +436,169 @@ func isBuildAlreadyFinishedError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), buildAlreadyFinishedErr)
 }
 
-func (t *TryJobIntegrator) startJob(ctx context.Context, job *types.Job) error {
-	// We might encounter this Job via periodic polling or the query snapshot
-	// iterator, or both.  We don't want to start the Job multiple times, so
-	// retrieve the Job again here and ensure that we didn't already start it.
-	// Note: if this is ever parallelized, we'll need to come up with an
-	// alternative way to prevent double-starting jobs.
+func (t *TryJobIntegrator) populateJobSpec(job *types.Job, cfg *specs.TasksCfg) error {
+	spec, ok := cfg.Jobs[job.Name]
+	if !ok {
+		return skerr.Fmt("no such job: %s", job.Name)
+	}
+	deps, err := spec.GetTaskSpecDAG(cfg)
+	if err != nil {
+		return skerr.Wrap(err)
+	}
+	job.Dependencies = deps
+	job.Tasks = map[string][]*types.TaskSummary{}
+
+	// Determine if this is a manual retry of a previously-run try job. If
+	// so, set IsForce to ensure that we don't immediately de-duplicate all
+	// of its tasks.
+	sklog.Infof("Determining whether job %s (build %d) is a manual retry: %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
+	prevJobs, err := t.jCache.GetJobsByRepoState(job.Name, job.RepoState)
+	if err != nil {
+		return skerr.Wrap(err)
+	}
+	for _, prev := range prevJobs {
+		if prev.Id != job.Id && prev.Status != types.JOB_STATUS_REQUESTED {
+			job.IsForce = true
+			break
+		}
+	}
+	sklog.Infof("Ready to start job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
+	return nil
+}
+
+// getRequestedJob reloads job from the DB and returns it if it is still
+// requested, or (nil, nil) if it has already started or changed state.
+func (t *TryJobIntegrator) getRequestedJob(ctx context.Context, job *types.Job) (*types.Job, error) {
 	updatedJob, err := t.db.GetJobById(ctx, job.Id)
 	if err != nil {
-		return skerr.Wrapf(err, "failed loading job from DB")
+		return nil, skerr.Wrapf(err, "failed loading job from DB")
+	}
+	if updatedJob == nil {
+		return nil, skerr.Fmt("job %s not found in DB", job.Id)
 	}
 	if updatedJob.Status != types.JOB_STATUS_REQUESTED {
-		sklog.Infof("Job %s (build %d) has already started; skipping: %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		return nil
+		t.jCache.AddJobs([]*types.Job{updatedJob})
+		sklog.Infof("Job %s (build %d) has already started; skipping: %+v", updatedJob.Id, updatedJob.BuildbucketBuildId, updatedJob.RepoState)
+		return nil, nil
+	}
+	return updatedJob, nil
+}
+
+func (t *TryJobIntegrator) startJob(ctx context.Context, job *types.Job) error {
+	updatedJob, err := t.getRequestedJob(ctx, job)
+	if err != nil || updatedJob == nil {
+		return err
 	}
 
-	sklog.Infof("Starting job %s (build %d); lease key: %d, %+v", job.Id, job.BuildbucketBuildId, job.BuildbucketLeaseKey, job.RepoState)
-	startJobHelper := func() error {
-		sklog.Infof("Retrieving repo state information for job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		repoGraph, err := t.getRepo(job.Repo)
-		if err != nil {
-			return skerr.Wrapf(err, "unable to find repo %s", job.Repo)
-		}
-		if job.Revision == "" {
-			// Derive the revision from the branch specified by the Gerrit CL.
-			revision, err := t.getRevision(ctx, repoGraph, job.Issue)
-			if err != nil {
-				return skerr.Wrapf(err, "failed to find base revision for issue %s in %s", job.Issue, job.Repo)
-			}
-			job.Revision = revision
-		} else {
-			// Resolve the already-set revision (which might be a branch name)
-			// to a commit hash.
-			c := repoGraph.Get(job.Revision)
-			if c == nil {
-				return skerr.Fmt("Unknown revision %s", job.Revision)
-			}
-			job.Revision = c.Hash
-		}
-		if !job.RepoState.Valid() || !job.RepoState.IsTryJob() || skipRepoState(job.RepoState) {
-			return skerr.Fmt("invalid RepoState: %s", job.RepoState)
-		}
+	rs := updatedJob.RepoState
+	var cfg *specs.TasksCfg
+	var startJobErr error
 
-		// Create a Job.
-		sklog.Infof("GetOrCacheRepoState for job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		if _, err := t.chr.GetOrCacheRepoState(ctx, job.RepoState); err != nil {
-			return skerr.Wrapf(err, "failed to obtain JobSpec")
-		}
-		sklog.Infof("Reading tasks cfg for job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		cfg, cachedErr, err := t.taskCfgCache.Get(ctx, job.RepoState)
+	sklog.Infof("Retrieving repo state information for job %s (build %d): %+v", updatedJob.Id, updatedJob.BuildbucketBuildId, rs)
+	repoGraph, err := t.getRepo(rs.Repo)
+	if err != nil {
+		startJobErr = skerr.Wrapf(err, "unable to find repo %s", rs.Repo)
+	} else if rs.Revision == "" {
+		issueNum, err := strconv.ParseInt(rs.Issue, 10, 64)
 		if err != nil {
+			startJobErr = skerr.Wrapf(err, "failed to parse issue number %q in %s", rs.Issue, rs.Repo)
+		} else {
+			rev, release, err := t.revPins.GetOrCache(rs, func() (string, error) {
+				return t.getRevision(ctx, repoGraph, issueNum)
+			})
+			if err != nil {
+				startJobErr = skerr.Wrapf(err, "failed to find base revision for issue %s in %s", rs.Issue, rs.Repo)
+			} else {
+				defer release()
+				rs.Revision = rev
+			}
+		}
+	} else {
+		// Resolve the already-set revision (which might be a branch name)
+		// to a commit hash.
+		c := repoGraph.Get(rs.Revision)
+		if c == nil {
+			startJobErr = skerr.Fmt("Unknown revision %s", rs.Revision)
+		} else {
+			rs.Revision = c.Hash
+		}
+	}
+
+	if startJobErr == nil && (!rs.Valid() || !rs.IsTryJob() || skipRepoState(rs)) {
+		startJobErr = skerr.Fmt("invalid RepoState: %s", rs)
+	}
+
+	didSync := false
+	if startJobErr == nil {
+		didSync = true
+		sklog.Infof("GetOrCacheRepoState for job %s (build %d): %+v", updatedJob.Id, updatedJob.BuildbucketBuildId, rs)
+		cfg, err = t.chr.GetOrCacheRepoState(ctx, rs)
+		if err != nil {
+			startJobErr = skerr.Wrapf(err, "failed to obtain JobSpec")
+		}
+	}
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	// Serialize duplicate (RepoState, Name) starts so IsForce retry detection
+	// sees the earlier job in jCache.
+	if startJobErr == nil {
+		unlockName := t.nameLocks.Lock(jobNameKey{rs: rs, name: updatedJob.Name})
+		defer unlockName()
+	}
+
+	if didSync {
+		updatedJob, err = t.getRequestedJob(ctx, job)
+		if err != nil || updatedJob == nil {
 			return err
 		}
-		if cachedErr != nil {
-			return cachedErr
-		}
-		spec, ok := cfg.Jobs[job.Name]
-		if !ok {
-			return skerr.Fmt("no such job: %s", job.Name)
-		}
-		deps, err := spec.GetTaskSpecDAG(cfg)
-		if err != nil {
-			return skerr.Wrap(err)
-		}
-		job.Dependencies = deps
-		job.Tasks = map[string][]*types.TaskSummary{}
-
-		// Determine if this is a manual retry of a previously-run try job. If
-		// so, set IsForce to ensure that we don't immediately de-duplicate all
-		// of its tasks.
-		sklog.Infof("Determining whether job %s (build %d) is a manual retry: %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		prevJobs, err := t.jCache.GetJobsByRepoState(job.Name, job.RepoState)
-		if err != nil {
-			return skerr.Wrap(err)
-		}
-		if len(prevJobs) > 0 {
-			job.IsForce = true
-		}
-		sklog.Infof("Ready to start job %s (build %d): %+v", job.Id, job.BuildbucketBuildId, job.RepoState)
-		return nil
 	}
 
-	// Run the necessary syncs, load information for the Job, etc.
-	startJobErr := startJobHelper()
+	sklog.Infof("Starting job %s (build %d); lease key: %d, %+v", updatedJob.Id, updatedJob.BuildbucketBuildId, updatedJob.BuildbucketLeaseKey, updatedJob.RepoState)
+	updatedJob.Revision = rs.Revision
+	if startJobErr == nil {
+		startJobErr = t.populateJobSpec(updatedJob, cfg)
+	}
 
 	// Send the StartJob notification to notify Buildbucket that the Job has
 	// started. We'll check startJobErr below.
-	bbToken, err := t.jobStarted(ctx, job)
+	bbToken, err := t.jobStarted(ctx, updatedJob)
 	if isBuildAlreadyStartedError(err) {
 		cancelReason := "StartBuild has already been called for this Job, but the Job was not correctly updated and cannot continue."
-		if cancelErr := t.localCancelJobs(ctx, []*types.Job{job}, []string{cancelReason}); cancelErr != nil {
-			return skerr.Wrapf(cancelErr, "failed to start job %s (build %d) with %q and failed to cancel job", job.Id, job.BuildbucketBuildId, err)
+		if cancelErr := t.localCancelJobs(ctx, []*types.Job{updatedJob}, []string{cancelReason}); cancelErr != nil {
+			return skerr.Wrapf(cancelErr, "failed to start job %s (build %d) with %q and failed to cancel job", updatedJob.Id, updatedJob.BuildbucketBuildId, err)
 		} else {
-			return skerr.Fmt("failed to start job %s (build %d) with %q", job.Id, job.BuildbucketBuildId, err)
+			return skerr.Fmt("failed to start job %s (build %d) with %q", updatedJob.Id, updatedJob.BuildbucketBuildId, err)
 		}
 	} else if err != nil {
-		return skerr.Wrapf(err, "failed to send job-started notification for job %s (build %d)", job.Id, job.BuildbucketBuildId)
+		return skerr.Wrapf(err, "failed to send job-started notification for job %s (build %d)", updatedJob.Id, updatedJob.BuildbucketBuildId)
 	} else if bbToken != "" {
-		job.BuildbucketToken = bbToken
+		updatedJob.BuildbucketToken = bbToken
 	} else {
-		sklog.Warningf("Successfully started job %s (%d) but have no Buildbucket token.", job.Id, job.BuildbucketBuildId)
+		sklog.Warningf("Successfully started job %s (%d) but have no Buildbucket token.", updatedJob.Id, updatedJob.BuildbucketBuildId)
 	}
 
 	// If we failed to sync, mark the Job as a mishap.
 	if startJobErr != nil {
-		job.Finished = now.Now(ctx)
-		job.Status = types.JOB_STATUS_MISHAP
-		job.StatusDetails = util.Truncate(fmt.Sprintf("Failed to start Job: %s", skerr.Unwrap(startJobErr)), 1024)
+		updatedJob.Finished = now.Now(ctx)
+		updatedJob.Status = types.JOB_STATUS_MISHAP
+		updatedJob.StatusDetails = util.Truncate(fmt.Sprintf("Failed to start Job: %s", skerr.Unwrap(startJobErr)), 1024)
 	} else {
-		job.Status = types.JOB_STATUS_IN_PROGRESS
-		job.Started = now.Now(ctx)
+		updatedJob.Status = types.JOB_STATUS_IN_PROGRESS
+		updatedJob.Started = now.Now(ctx)
 	}
 
 	// Update the job and insert into the DB.
-	if err := t.db.PutJob(ctx, job); err != nil {
-		return skerr.Wrapf(err, "failed to insert Job %s (build %d) into the DB", job.Id, job.BuildbucketBuildId)
+	if err := t.db.PutJob(ctx, updatedJob); err != nil {
+		return skerr.Wrapf(err, "failed to insert Job %s (build %d) into the DB", updatedJob.Id, updatedJob.BuildbucketBuildId)
 	}
-	t.jCache.AddJobs([]*types.Job{job})
+	t.jCache.AddJobs([]*types.Job{updatedJob})
 	if startJobErr != nil {
-		sklog.Infof("Failed to start job %s (build %d) with: %s", job.Id, job.BuildbucketBuildId, startJobErr)
+		sklog.Infof("Failed to start job %s (build %d) with: %s", updatedJob.Id, updatedJob.BuildbucketBuildId, startJobErr)
 	} else {
-		sklog.Infof("Successfully started job %s (build %d)", job.Id, job.BuildbucketBuildId)
+		sklog.Infof("Successfully started job %s (build %d)", updatedJob.Id, updatedJob.BuildbucketBuildId)
 	}
 	return startJobErr
 }
@@ -685,17 +641,40 @@ func (t *TryJobIntegrator) cancelBuild(ctx context.Context, j *types.Job, reason
 // updates the jobs and inserts them into the DB and cache.  Returns any errors
 // which occurred.
 func (t *TryJobIntegrator) jobsFinished(ctx context.Context, finished []*types.Job) []error {
+	claimed := make([]*types.Job, 0, len(finished))
+	for _, j := range finished {
+		// Claim j.Id in t.finishing so concurrent reactive notifications and
+		// periodic updateJobs sweeps don't report the same finished job twice.
+		if _, loaded := t.finishing.LoadOrStore(j.Id, struct{}{}); loaded {
+			continue
+		}
+		// Skip stale snapshots for jobs we already reported as finished.
+		if cached, err := t.jCache.GetJob(j.Id); err == nil && cached.Done() && !isActiveTryJob(cached) {
+			t.finishing.Delete(j.Id)
+			continue
+		}
+		claimed = append(claimed, j)
+	}
+	if len(claimed) == 0 {
+		return nil
+	}
+	defer func() {
+		for _, j := range claimed {
+			t.finishing.Delete(j.Id)
+		}
+	}()
+
 	ctx, span := trace.StartSpan(ctx, "jobFinished")
-	span.AddAttributes(trace.Int64Attribute("count", int64(len(finished))))
+	span.AddAttributes(trace.Int64Attribute("count", int64(len(claimed))))
 	defer span.End()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	errs := []error{}
-	insert := make([]*types.Job, 0, len(finished))
+	insert := make([]*types.Job, 0, len(claimed))
 	var mtx sync.Mutex
 	var wg sync.WaitGroup
-	for _, j := range finished {
+	for _, j := range claimed {
 		j := j // Prevent bugs due to closure and loop variable overwriting.
 		wg.Add(1)
 		go func() {
@@ -713,10 +692,13 @@ func (t *TryJobIntegrator) jobsFinished(ctx context.Context, finished []*types.J
 		}()
 	}
 	wg.Wait()
-	if err := t.db.PutJobsInChunks(ctx, insert); err != nil {
-		errs = append(errs, err)
+	if len(insert) > 0 {
+		if err := t.db.PutJobsInChunks(ctx, insert); err != nil {
+			errs = append(errs, err)
+		} else {
+			t.jCache.AddJobs(insert)
+		}
 	}
-	t.jCache.AddJobs(insert)
 	return errs
 }
 

@@ -68,6 +68,7 @@ type JobCreator struct {
 	syncer              *syncer.Syncer
 	taskCfgCache        task_cfg_cache.TaskCfgCache
 	tryjobs             *tryjobs.TryJobIntegrator
+	tryjobsStarted      chan struct{}
 	window              window.Window
 }
 
@@ -93,39 +94,47 @@ func newJobCreatorWithoutInit(ctx context.Context, d db.DB, period time.Duration
 		return nil, skerr.Wrapf(err, "failed to create window")
 	}
 
-	// Create caches.
-	jCache, err := cache.NewJobCache(ctx, d, w, nil)
-	if err != nil {
-		return nil, skerr.Wrapf(err, "failed to create JobCache")
-	}
-
-	sc, err := syncer.New(ctx, repos, depotTools, workdir, numSyncWorkers, useGitCache)
-	if err != nil {
-		return nil, skerr.Wrapf(err, "failed to create Syncer")
-	}
-
-	chr := cacher.New(sc, taskCfgCache, rbe, gerrit)
-
-	tryjobs, err := tryjobs.NewTryJobIntegrator(ctx, buildbucketProject, buildbucketTarget, buildbucketBucket, host, c, d, jCache, projectRepoMapping, repos, taskCfgCache, chr, gerrit, pubsubClient)
-	if err != nil {
-		return nil, skerr.Wrapf(err, "failed to create TryJobIntegrator")
-	}
 	gatherNewJobsQueues := map[string]chan func(error){}
 	for repoUrl := range repos {
 		gatherNewJobsQueues[repoUrl] = make(chan func(error))
 	}
 	jc := &JobCreator{
-		cacher:              chr,
 		db:                  d,
 		gatherNewJobsQueues: gatherNewJobsQueues,
-		jCache:              jCache,
 		lvUpdateRepos:       metrics2.NewLiveness("last_successful_repo_update"),
 		repos:               repos,
-		syncer:              sc,
 		taskCfgCache:        taskCfgCache,
-		tryjobs:             tryjobs,
+		tryjobsStarted:      make(chan struct{}),
 		window:              w,
 	}
+
+	// Create caches.
+	jCache, err := cache.NewJobCache(ctx, d, w, func(jobs []*types.Job) {
+		select {
+		case <-jc.tryjobsStarted:
+			jc.tryjobs.HandleModifiedJobs(ctx, jobs)
+		default:
+		}
+	})
+	if err != nil {
+		return nil, skerr.Wrapf(err, "failed to create JobCache")
+	}
+	jc.jCache = jCache
+
+	sc, err := syncer.New(ctx, repos, depotTools, workdir, numSyncWorkers, useGitCache)
+	if err != nil {
+		return nil, skerr.Wrapf(err, "failed to create Syncer")
+	}
+	jc.syncer = sc
+
+	chr := cacher.New(sc, taskCfgCache, rbe, gerrit)
+	jc.cacher = chr
+
+	tryjobs, err := tryjobs.NewTryJobIntegrator(ctx, buildbucketProject, buildbucketTarget, buildbucketBucket, host, c, d, jCache, projectRepoMapping, repos, chr, gerrit, pubsubClient)
+	if err != nil {
+		return nil, skerr.Wrapf(err, "failed to create TryJobIntegrator")
+	}
+	jc.tryjobs = tryjobs
 	return jc, nil
 }
 
@@ -152,6 +161,7 @@ func (jc *JobCreator) triggerRepoUpdate(repoUrl string, callback func(error)) {
 // Start initeates the JobCreator's goroutines for creating jobs.
 func (jc *JobCreator) Start(ctx context.Context, enableTryjobs bool) {
 	if enableTryjobs {
+		close(jc.tryjobsStarted)
 		jc.tryjobs.Start(ctx)
 	}
 	for repoUrl, repo := range jc.repos {
@@ -361,7 +371,7 @@ func (jc *JobCreator) HandleRepoUpdate(ctx context.Context, repoUrl string, g *r
 	return nil
 }
 
-func (jc JobCreator) insertNewJobsFromRepo(ctx context.Context, repoUrl string, g *repograph.Graph) error {
+func (jc *JobCreator) insertNewJobsFromRepo(ctx context.Context, repoUrl string, g *repograph.Graph) error {
 	newJobs, err := jc.gatherNewJobs(ctx, repoUrl, g)
 	if err != nil {
 		return skerr.Wrapf(err, "gatherNewJobs returned transient error")

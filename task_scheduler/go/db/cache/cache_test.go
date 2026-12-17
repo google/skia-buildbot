@@ -584,7 +584,7 @@ func TestJobCache(t *testing.T) {
 	w, err := window.New(ctx, time.Hour, 0, nil)
 	require.NoError(t, err)
 	wait := make(chan struct{})
-	c, err := NewJobCache(ctx, d, w, func() {
+	c, err := NewJobCache(ctx, d, w, func([]*types.Job) {
 		wait <- struct{}{}
 	})
 	require.NoError(t, err)
@@ -649,7 +649,7 @@ func TestJobCacheInProgress(t *testing.T) {
 	w, err := window.New(ctx, time.Hour, 0, nil)
 	require.NoError(t, err)
 	wait := make(chan struct{})
-	c, err := NewJobCache(ctx, d, w, func() {
+	c, err := NewJobCache(ctx, d, w, func([]*types.Job) {
 		wait <- struct{}{}
 	})
 	require.NoError(t, err)
@@ -814,7 +814,7 @@ func TestJobCacheExpiration(t *testing.T) {
 
 	// Create the cache.
 	wait := make(chan struct{})
-	jobCacheI, err := NewJobCache(ctx, d, w, func() {
+	jobCacheI, err := NewJobCache(ctx, d, w, func([]*types.Job) {
 		wait <- struct{}{}
 	})
 	require.NoError(t, err)
@@ -944,6 +944,39 @@ func TestJobCache_RequestedJobs(t *testing.T) {
 
 	jobMap, err := c.GetMatchingJobsFromDateRange([]string{j1.Name}, start, end)
 	assertPresent(jobMap[j1.Name], err)
+}
+
+func TestJobCache_OnModifiedJobsPassesCopies(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := memory.NewInMemoryJobDB()
+
+	w, err := window.New(ctx, time.Hour, 0, nil)
+	require.NoError(t, err)
+	gotCh := make(chan []*types.Job, 4)
+	c, err := NewJobCache(ctx, d, w, func(jobs []*types.Job) {
+		if len(jobs) > 0 {
+			gotCh <- jobs
+		}
+	})
+	require.NoError(t, err)
+
+	j := types.MakeTestJob(time.Now().Add(-10 * time.Minute))
+	j.Status = types.JOB_STATUS_SUCCESS
+	j.BuildbucketToken = "orig-token"
+	require.NoError(t, d.PutJob(ctx, j))
+
+	got := <-gotCh
+	require.Len(t, got, 1)
+	require.Equal(t, j.Id, got[0].Id)
+	require.Equal(t, "orig-token", got[0].BuildbucketToken)
+
+	// Mutating the callback slice must not mutate the cache's buffered job.
+	got[0].BuildbucketToken = ""
+	require.NoError(t, c.Update(ctx))
+	cached, err := c.GetJob(j.Id)
+	require.NoError(t, err)
+	require.Equal(t, "orig-token", cached.BuildbucketToken)
 }
 
 func TestTaskCacheMultiRepoExpiration(t *testing.T) {
