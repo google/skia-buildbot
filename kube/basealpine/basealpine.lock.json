@@ -98,41 +98,41 @@
       },
       {
         "name": "busybox",
-        "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r21.apk",
-        "version": "1.37.0-r21",
+        "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r24.apk",
+        "version": "1.37.0-r24",
         "architecture": "x86_64",
         "signature": {
-          "range": "bytes=0-721",
-          "checksum": "sha1-zoS/EEj41AQYtFNRwoerWYNroaU="
+          "range": "bytes=0-719",
+          "checksum": "sha1-p7nTMQlZKPg0sqmflMDJ4k5h+OE="
         },
         "control": {
-          "range": "bytes=722-2437",
-          "checksum": "sha1-eZEpN9y4A2CxiWQXtFc551kYJhI="
+          "range": "bytes=720-2435",
+          "checksum": "sha1-opmFGKMiyKbyT3kkWynjk9+C9x8="
         },
         "data": {
-          "range": "bytes=2438-506119",
-          "checksum": "sha256-I8uOow8ZGFkf7vlT3s6NyVN/CoF2HsgtGaLnZrABiu0="
+          "range": "bytes=2436-506481",
+          "checksum": "sha256-CGDvNgtEEJl+8aNtrKd/+h6kQmaR29t732W476VeNls="
         },
-        "checksum": "Q1eZEpN9y4A2CxiWQXtFc551kYJhI="
+        "checksum": "Q1opmFGKMiyKbyT3kkWynjk9+C9x8="
       },
       {
         "name": "busybox-binsh",
-        "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r21.apk",
-        "version": "1.37.0-r21",
+        "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r24.apk",
+        "version": "1.37.0-r24",
         "architecture": "x86_64",
         "signature": {
-          "range": "bytes=0-720",
-          "checksum": "sha1-cYXF0puKk1GhWoXh84LZqEYdw84="
+          "range": "bytes=0-724",
+          "checksum": "sha1-TMAllPUgxRrnWdtL8hWKeUwdAqU="
         },
         "control": {
-          "range": "bytes=721-1279",
-          "checksum": "sha1-eePV5ch6RZLFxnImFPsNq1SJn5Y="
+          "range": "bytes=725-1285",
+          "checksum": "sha1-pkaSoNpguYoBbSA+zW3ZrqJ57fw="
         },
         "data": {
-          "range": "bytes=1280-1563",
-          "checksum": "sha256-g6Ci2CxAuF+l9wjsoXl+1FKEM+eXpJo3Zw9dz97ZYec="
+          "range": "bytes=1286-1568",
+          "checksum": "sha256-i8EDfN1Av0CsRRCMn6vIn9lurP/vf4xYhcE8Z9LX2Zg="
         },
-        "checksum": "Q1eePV5ch6RZLFxnImFPsNq1SJn5Y="
+        "checksum": "Q1pkaSoNpguYoBbSA+zW3ZrqJ57fw="
       },
       {
         "name": "bash",

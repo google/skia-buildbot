@@ -1200,8 +1200,8 @@
         "bzlTransitiveDigest": "zFQPREJgEyD5QTfHAufFaMmv8NhrkP1NqmMjt7sTzwM=",
         "usagesDigest": "da5fH/t0uO4LcftLx08z3bjwXlYngTYVvSu+n02F6yY=",
         "recordedFileInputs": {
-          "@@//kube/basealpine/basealpine-with-git.lock.json": "2c011c4117df4d85626fbe8b8fb382523904925bdf49f2baf18e18e74495219c",
-          "@@//kube/basealpine/basealpine.lock.json": "48f4439e07aaa4372ad32d384c7c3051995268bd71ce9d6a439dce5da38eaf76"
+          "@@//kube/basealpine/basealpine-with-git.lock.json": "495647fba9311f055e3e894a6f321b05d898190bdd277a6597073c1629ce5e40",
+          "@@//kube/basealpine/basealpine.lock.json": "803f55a89c1653db744d355d9ee7ee5abb48c99fd601816b7d0a46ae1b418fcf"
         },
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -1280,34 +1280,34 @@
               "data_checksum": "sha256-s61F7Af9GqyuDEyGzbcJqMUX/yXdoW/B2bZ4fdI82cs="
             }
           },
-          "basealpine-apk-install_busybox_x86_64_1.37.0-r21": {
+          "basealpine-apk-install_busybox_x86_64_1.37.0-r24": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox",
-              "version": "1.37.0-r21",
+              "version": "1.37.0-r24",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r21.apk",
-              "signature_range": "bytes=0-721",
-              "signature_checksum": "sha1-zoS/EEj41AQYtFNRwoerWYNroaU=",
-              "control_range": "bytes=722-2437",
-              "control_checksum": "sha1-eZEpN9y4A2CxiWQXtFc551kYJhI=",
-              "data_range": "bytes=2438-506119",
-              "data_checksum": "sha256-I8uOow8ZGFkf7vlT3s6NyVN/CoF2HsgtGaLnZrABiu0="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r24.apk",
+              "signature_range": "bytes=0-719",
+              "signature_checksum": "sha1-p7nTMQlZKPg0sqmflMDJ4k5h+OE=",
+              "control_range": "bytes=720-2435",
+              "control_checksum": "sha1-opmFGKMiyKbyT3kkWynjk9+C9x8=",
+              "data_range": "bytes=2436-506481",
+              "data_checksum": "sha256-CGDvNgtEEJl+8aNtrKd/+h6kQmaR29t732W476VeNls="
             }
           },
-          "basealpine-apk-install_busybox-binsh_x86_64_1.37.0-r21": {
+          "basealpine-apk-install_busybox-binsh_x86_64_1.37.0-r24": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox-binsh",
-              "version": "1.37.0-r21",
+              "version": "1.37.0-r24",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r21.apk",
-              "signature_range": "bytes=0-720",
-              "signature_checksum": "sha1-cYXF0puKk1GhWoXh84LZqEYdw84=",
-              "control_range": "bytes=721-1279",
-              "control_checksum": "sha1-eePV5ch6RZLFxnImFPsNq1SJn5Y=",
-              "data_range": "bytes=1280-1563",
-              "data_checksum": "sha256-g6Ci2CxAuF+l9wjsoXl+1FKEM+eXpJo3Zw9dz97ZYec="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r24.apk",
+              "signature_range": "bytes=0-724",
+              "signature_checksum": "sha1-TMAllPUgxRrnWdtL8hWKeUwdAqU=",
+              "control_range": "bytes=725-1285",
+              "control_checksum": "sha1-pkaSoNpguYoBbSA+zW3ZrqJ57fw=",
+              "data_range": "bytes=1286-1568",
+              "data_checksum": "sha256-i8EDfN1Av0CsRRCMn6vIn9lurP/vf4xYhcE8Z9LX2Zg="
             }
           },
           "basealpine-apk-install_bash_x86_64_5.2.37-r0": {
@@ -1481,34 +1481,34 @@
               "data_checksum": "sha256-s61F7Af9GqyuDEyGzbcJqMUX/yXdoW/B2bZ4fdI82cs="
             }
           },
-          "basealpine-with-git-apk-install_busybox_x86_64_1.37.0-r21": {
+          "basealpine-with-git-apk-install_busybox_x86_64_1.37.0-r24": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox",
-              "version": "1.37.0-r21",
+              "version": "1.37.0-r24",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r21.apk",
-              "signature_range": "bytes=0-721",
-              "signature_checksum": "sha1-zoS/EEj41AQYtFNRwoerWYNroaU=",
-              "control_range": "bytes=722-2437",
-              "control_checksum": "sha1-eZEpN9y4A2CxiWQXtFc551kYJhI=",
-              "data_range": "bytes=2438-506119",
-              "data_checksum": "sha256-I8uOow8ZGFkf7vlT3s6NyVN/CoF2HsgtGaLnZrABiu0="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r24.apk",
+              "signature_range": "bytes=0-719",
+              "signature_checksum": "sha1-p7nTMQlZKPg0sqmflMDJ4k5h+OE=",
+              "control_range": "bytes=720-2435",
+              "control_checksum": "sha1-opmFGKMiyKbyT3kkWynjk9+C9x8=",
+              "data_range": "bytes=2436-506481",
+              "data_checksum": "sha256-CGDvNgtEEJl+8aNtrKd/+h6kQmaR29t732W476VeNls="
             }
           },
-          "basealpine-with-git-apk-install_busybox-binsh_x86_64_1.37.0-r21": {
+          "basealpine-with-git-apk-install_busybox-binsh_x86_64_1.37.0-r24": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "busybox-binsh",
-              "version": "1.37.0-r21",
+              "version": "1.37.0-r24",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r21.apk",
-              "signature_range": "bytes=0-720",
-              "signature_checksum": "sha1-cYXF0puKk1GhWoXh84LZqEYdw84=",
-              "control_range": "bytes=721-1279",
-              "control_checksum": "sha1-eePV5ch6RZLFxnImFPsNq1SJn5Y=",
-              "data_range": "bytes=1280-1563",
-              "data_checksum": "sha256-g6Ci2CxAuF+l9wjsoXl+1FKEM+eXpJo3Zw9dz97ZYec="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r24.apk",
+              "signature_range": "bytes=0-724",
+              "signature_checksum": "sha1-TMAllPUgxRrnWdtL8hWKeUwdAqU=",
+              "control_range": "bytes=725-1285",
+              "control_checksum": "sha1-pkaSoNpguYoBbSA+zW3ZrqJ57fw=",
+              "data_range": "bytes=1286-1568",
+              "data_checksum": "sha256-i8EDfN1Av0CsRRCMn6vIn9lurP/vf4xYhcE8Z9LX2Zg="
             }
           },
           "basealpine-with-git-apk-install_bash_x86_64_5.2.37-r0": {
