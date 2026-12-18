@@ -25,6 +25,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,47 +41,97 @@ import (
 	"go.skia.org/infra/go/gitauth"
 	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
+	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/task_driver/go/lib/git_steps"
+	"go.skia.org/infra/task_driver/go/lib/louhi"
 	"go.skia.org/infra/task_driver/go/td"
 )
 
-func newApp() *cli.App {
-	const (
-		flagAppName             = "app-name"
-		flagBackupReviewer      = "backup-reviewer"
-		flagBuildDir            = "build-dir"
-		flagBuildScript         = "build-script"
-		flagCommit              = "commit"
-		flagCommitBodyFile      = "commit-body-file"
-		flagCommitSubject       = "commit-subject"
-		flagDedupTopic          = "dedup-topic"
-		flagEmail               = "email"
-		flagExtraBazelArg       = "extra-bazel-arg"
-		flagFreezeFile          = "freeze-file"
-		flagImagePath           = "image-path"
-		flagLouhiExecutionID    = "louhi-execution-id"
-		flagLouhiPubSubProject  = "louhi-pubsub-project"
-		flagRepo                = "repo"
-		flagRetryMaxElapsedTime = "retry-max-elapsed-time"
-		flagReviewer            = "reviewer"
-		flagSourceRepo          = "source-repo"
-		flagSourceCommit        = "source-commit"
-		flagTarget              = "target"
-		flagUser                = "user"
-		flagWorkspace           = "workspace"
-	)
-	configureRetries := func(ctx *cli.Context) error {
+const (
+	flagAppName             = "app-name"
+	flagBackupReviewer      = "backup-reviewer"
+	flagBuildDir            = "build-dir"
+	flagBuildScript         = "build-script"
+	flagCommit              = "commit"
+	flagCommitBodyFile      = "commit-body-file"
+	flagCommitSubject       = "commit-subject"
+	flagDedupTopic          = "dedup-topic"
+	flagEmail               = "email"
+	flagExtraBazelArg       = "extra-bazel-arg"
+	flagFreezeFile          = "freeze-file"
+	flagImagePath           = "image-path"
+	flagLouhiExecutionID    = "louhi-execution-id"
+	flagLouhiFlowName       = "louhi-flow-name"
+	flagLouhiProjectID      = "louhi-project-id"
+	flagLouhiPubSubProject  = "louhi-pubsub-project"
+	flagLouhiStage          = "louhi-stage"
+	flagRepo                = "repo"
+	flagRetryMaxElapsedTime = "retry-max-elapsed-time"
+	flagReviewer            = "reviewer"
+	flagSourceRepo          = "source-repo"
+	flagSourceCommit        = "source-commit"
+	flagTarget              = "target"
+	flagTDProjectID         = "td-project-id"
+	flagTDURL               = "td-url"
+	flagUser                = "user"
+	flagWorkspace           = "workspace"
+)
+
+func buildRunOptions(ctx *cli.Context) (td.RunOptions, error) {
+	tdProjectID := strings.TrimSpace(ctx.String(flagTDProjectID))
+	stageName := strings.TrimSpace(ctx.String(flagLouhiStage))
+	if stageName == "" {
+		stageName = fmt.Sprintf("build-images %s", ctx.Command.Name)
+	}
+	if tdProjectID == "" {
+		return td.RunOptions{
+			TaskName: stageName,
+			Output:   "-",
+			Properties: &td.RunProperties{
+				Local: true,
+			},
+		}, nil
+	}
+
+	return louhi.BuildStageRunOptions(louhi.StageRunOptions{
+		ProjectID:      tdProjectID,
+		ExecutionID:    ctx.String(flagLouhiExecutionID),
+		LouhiProjectID: ctx.String(flagLouhiProjectID),
+		FlowName:       ctx.String(flagLouhiFlowName),
+		StageName:      stageName,
+	})
+}
+
+func actionAsTaskDriver(fn cli.ActionFunc) cli.ActionFunc {
+	return func(ctx *cli.Context) error {
 		maxElapsedTime := ctx.Duration(flagRetryMaxElapsedTime)
 		if maxElapsedTime < 0 {
 			return skerr.Fmt("--%s must be non-negative, got %s", flagRetryMaxElapsedTime, maxElapsedTime)
 		}
+
+		opts, err := buildRunOptions(ctx)
+		if err != nil {
+			return err
+		}
+		tdCtx, err := td.StartRunWithOptions(ctx.Context, opts)
+		if err != nil {
+			return skerr.Wrap(err)
+		}
+		defer td.EndRun(tdCtx)
+
+		if opts.ProjectID != "" {
+			if tdURL := strings.TrimRight(strings.TrimSpace(ctx.String(flagTDURL)), "/"); tdURL != "" {
+				sklog.Infof("Task Driver URL: %s/td/%s", tdURL, opts.TaskID)
+			}
+		}
+
 		// Wrap ctx before exec.WithRetryContext so backoff.Permanent is evaluated
 		// inside the retry loop rather than outside it.
-		ctx.Context = withPermanentNoNewChanges(ctx.Context)
+		tdCtx = withPermanentNoNewChanges(tdCtx)
 
 		// Enable retries with backoff for all commands.
-		ctx.Context = exec.WithRetryContext(ctx.Context, &backoff.ExponentialBackOff{
+		tdCtx = exec.WithRetryContext(tdCtx, &backoff.ExponentialBackOff{
 			InitialInterval:     5 * time.Second,
 			RandomizationFactor: 0.5,
 			Multiplier:          2,
@@ -89,11 +140,58 @@ func newApp() *cli.App {
 			Stop:                backoff.Stop,
 			Clock:               backoff.SystemClock,
 		})
+		ctx.Context = tdCtx
+
+		if err := fn(ctx); err != nil {
+			return td.FailStep(tdCtx, err)
+		}
 		return nil
 	}
-	// Register --retry-max-elapsed-time on each subcommand rather than cli.App.Flags.
-	// td.StartRun calls common.Init, which runs flag.Parse on os.Args[1:] and stops
-	// at the first non-flag argument, rejecting flags placed before the subcommand.
+}
+
+func newApp() *cli.App {
+	commonFlags := func() []cli.Flag {
+		return []cli.Flag{
+			&cli.StringFlag{
+				Name:     flagLouhiExecutionID,
+				Usage:    "Execution ID of the Louhi flow.",
+				Required: false,
+			},
+			&cli.StringFlag{
+				Name:     flagLouhiProjectID,
+				Usage:    "Louhi project ID used for linking back to the Louhi execution.",
+				Required: false,
+			},
+			&cli.StringFlag{
+				Name:     flagLouhiFlowName,
+				Usage:    "Louhi flow name displayed on the Task Driver run.",
+				Required: false,
+			},
+			&cli.StringFlag{
+				Name:     flagLouhiStage,
+				Usage:    "Louhi stage name used as this stage's Task Driver step name. Defaults to the subcommand name.",
+				Required: false,
+			},
+			&cli.StringFlag{
+				Name:     flagTDProjectID,
+				Usage:    "GCP project ID for uploading Task Driver logs to Cloud Logging. If empty, runs locally only.",
+				Required: false,
+			},
+			&cli.StringFlag{
+				Name:     flagTDURL,
+				Usage:    "Optional base URL of the Task Driver UI used to log a clickable link when Cloud Logging is enabled.",
+				Required: false,
+			},
+			&cli.DurationFlag{
+				Name:  flagRetryMaxElapsedTime,
+				Value: 15 * time.Minute,
+				Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
+			},
+		}
+	}
+
+	// Register shared flags on each subcommand rather than cli.App.Flags so all
+	// flags are consistently placed after the subcommand name.
 	return &cli.App{
 		Name:        "build-images",
 		Description: `build-images is used for building Skia Infrastructure Docker images using Bazel or repository Docker build scripts. It is intended to run inside of Louhi as part of a CD pipeline.`,
@@ -103,7 +201,7 @@ func newApp() *cli.App {
 				Aliases:     []string{"build"},
 				Description: "Build Docker images using Bazel.",
 				Usage:       "build-images build-bazel <options>",
-				Flags: []cli.Flag{
+				Flags: append([]cli.Flag{
 					&cli.StringFlag{
 						Name:     flagCommit,
 						Usage:    "Commit at which to build the image(s).",
@@ -155,22 +253,16 @@ func newApp() *cli.App {
 						Usage:    "Email address to attribute the build.",
 						Required: true,
 					},
-					&cli.DurationFlag{
-						Name:  flagRetryMaxElapsedTime,
-						Value: 15 * time.Minute,
-						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
-					},
-				},
-				Before: configureRetries,
-				Action: func(ctx *cli.Context) error {
+				}, commonFlags()...),
+				Action: actionAsTaskDriver(func(ctx *cli.Context) error {
 					return buildBazel(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.StringSlice(flagTarget), ctx.StringSlice(flagExtraBazelArg), ctx.String(flagFreezeFile))
-				},
+				}),
 			},
 			{
 				Name:        "build-docker",
 				Description: "Build a Docker image using a repository build script.",
 				Usage:       "build-images build-docker <options>",
-				Flags: []cli.Flag{
+				Flags: append([]cli.Flag{
 					&cli.StringFlag{
 						Name:     flagAppName,
 						Usage:    "Local Docker image name produced by the build script.",
@@ -221,22 +313,16 @@ func newApp() *cli.App {
 						Usage:    "Email address to attribute the build.",
 						Required: true,
 					},
-					&cli.DurationFlag{
-						Name:  flagRetryMaxElapsedTime,
-						Value: 15 * time.Minute,
-						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
-					},
-				},
-				Before: configureRetries,
-				Action: func(ctx *cli.Context) error {
+				}, commonFlags()...),
+				Action: actionAsTaskDriver(func(ctx *cli.Context) error {
 					return buildDocker(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.String(flagBuildDir), ctx.String(flagBuildScript), ctx.String(flagAppName), ctx.String(flagImagePath), ctx.String(flagFreezeFile))
-				},
+				}),
 			},
 			{
 				Name:        "update-references",
 				Description: "Update references to the images we built.",
 				Usage:       "update-references <options>",
-				Flags: []cli.Flag{
+				Flags: append([]cli.Flag{
 					&cli.StringFlag{
 						Name:     flagRepo,
 						Usage:    "Repository URL.",
@@ -263,11 +349,6 @@ func newApp() *cli.App {
 						Required: false,
 					},
 					&cli.StringFlag{
-						Name:     flagLouhiExecutionID,
-						Usage:    "Execution ID of the Louhi flow.",
-						Required: false,
-					},
-					&cli.StringFlag{
 						Name:     flagSourceCommit,
 						Usage:    "Commit hash which triggered the build.",
 						Required: false,
@@ -277,26 +358,20 @@ func newApp() *cli.App {
 						Usage:    "URL of the repo which triggered the build.",
 						Required: false,
 					},
-					&cli.DurationFlag{
-						Name:  flagRetryMaxElapsedTime,
-						Value: 15 * time.Minute,
-						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
-					},
-				},
-				Before: configureRetries,
-				Action: func(ctx *cli.Context) error {
+				}, commonFlags()...),
+				Action: actionAsTaskDriver(func(ctx *cli.Context) error {
 					dc, err := docker.NewClient(ctx.Context)
 					if err != nil {
 						return skerr.Wrap(err)
 					}
-					return updateRefs(ctx.Context, dc, ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagEmail), ctx.String(flagLouhiPubSubProject), ctx.String(flagLouhiExecutionID), ctx.String(flagSourceRepo), ctx.String(flagSourceCommit))
-				},
+					return updateRefs(ctx.Context, dc, ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagEmail), strings.TrimSpace(ctx.String(flagLouhiPubSubProject)), strings.TrimSpace(ctx.String(flagLouhiExecutionID)), ctx.String(flagSourceRepo), ctx.String(flagSourceCommit))
+				}),
 			},
 			{
 				Name:        "upload-cl",
 				Description: "Upload a CL with any changes in the local checkout.",
 				Usage:       "upload-cl <options>",
-				Flags: []cli.Flag{
+				Flags: append([]cli.Flag{
 					&cli.StringFlag{
 						Name:     flagCommitSubject,
 						Usage:    "Commit message subject line.",
@@ -305,11 +380,6 @@ func newApp() *cli.App {
 					&cli.StringFlag{
 						Name:     flagLouhiPubSubProject,
 						Usage:    "GCP project used for sending Louhi pub/sub notifications.",
-						Required: false,
-					},
-					&cli.StringFlag{
-						Name:     flagLouhiExecutionID,
-						Usage:    "Execution ID of the Louhi flow.",
 						Required: false,
 					},
 					&cli.StringFlag{
@@ -347,17 +417,11 @@ func newApp() *cli.App {
 						Usage:    "Optional Gerrit topic used to reuse the newest open CL in the topic and abandon extra open duplicates.",
 						Required: false,
 					},
-					&cli.DurationFlag{
-						Name:  flagRetryMaxElapsedTime,
-						Value: 15 * time.Minute,
-						Usage: "Maximum elapsed time for retrying failed commands (0 disables the limit).",
-					},
-				},
-				Before: configureRetries,
-				Action: func(ctx *cli.Context) error {
+				}, commonFlags()...),
+				Action: actionAsTaskDriver(func(ctx *cli.Context) error {
 					dedupTopic := ctx.String(flagDedupTopic)
 					if err := cd.ValidateDedupTopic(dedupTopic); err != nil {
-						return td.FailStep(ctx.Context, err)
+						return err
 					}
 					cwd, err := os.Getwd()
 					if err != nil {
@@ -367,24 +431,24 @@ func newApp() *cli.App {
 					if bodyFile := ctx.String(flagCommitBodyFile); bodyFile != "" {
 						b, err := os.ReadFile(bodyFile)
 						if err != nil {
-							return td.FailStep(ctx.Context, skerr.Wrapf(err, "reading --commit-body-file %s", bodyFile))
+							return skerr.Wrapf(err, "reading --commit-body-file %s", bodyFile)
 						}
 						commitBody = string(b)
 					}
 					pushTarget, err := cd.ResolveReviewersPushTarget(httputils.NewTimeoutClient(), ctx.StringSlice(flagReviewer), ctx.StringSlice(flagBackupReviewer))
 					if err != nil {
-						return td.FailStep(ctx.Context, err)
+						return err
 					}
 					ts, err := initGitAuth(ctx.Context, ctx.String(flagEmail))
 					if err != nil {
-						return td.FailStep(ctx.Context, err)
+						return err
 					}
 					dedup, err := newCLDedupOptions(ctx.Context, cwd, ts, dedupTopic)
 					if err != nil {
-						return td.FailStep(ctx.Context, err)
+						return err
 					}
-					return cd.MaybeUploadCL(ctx.Context, cwd, ctx.String(flagCommitSubject), commitBody, ctx.String(flagSourceRepo), ctx.String(flagSourceCommit), ctx.String(flagLouhiPubSubProject), ctx.String(flagLouhiExecutionID), pushTarget, dedup)
-				},
+					return cd.MaybeUploadCL(ctx.Context, cwd, ctx.String(flagCommitSubject), commitBody, ctx.String(flagSourceRepo), ctx.String(flagSourceCommit), strings.TrimSpace(ctx.String(flagLouhiPubSubProject)), strings.TrimSpace(ctx.String(flagLouhiExecutionID)), pushTarget, dedup)
+				}),
 			},
 		},
 		Usage: "build-images <subcommand>",
@@ -392,19 +456,8 @@ func newApp() *cli.App {
 }
 
 func main() {
-	// We're using the task driver framework because it provides logging and
-	// helpful insight into what's occurring as the program runs.
-	fakeProjectId := ""
-	fakeTaskId := ""
-	fakeTaskName := ""
-	output := "-"
-	local := true
-	ctx := td.StartRun(&fakeProjectId, &fakeTaskId, &fakeTaskName, &output, &local)
-	defer td.EndRun(ctx)
-
-	// Run the app.
-	if err := newApp().RunContext(ctx, os.Args); err != nil {
-		td.Fatal(ctx, err)
+	if err := newApp().RunContext(context.Background(), os.Args); err != nil {
+		sklog.Fatal(err)
 	}
 }
 

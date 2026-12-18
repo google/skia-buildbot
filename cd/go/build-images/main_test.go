@@ -6,11 +6,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"flag"
+	"io"
 	"os"
-	osexec "os/exec"
 	"reflect"
 	"testing"
 	"time"
@@ -19,7 +20,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
-	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/exec/testutils"
 	"go.skia.org/infra/go/git/git_common"
@@ -173,7 +173,7 @@ func TestApp_RetryMaxElapsedTimeFlag(t *testing.T) {
 		for _, name := range names {
 			cmd := app.Command(name)
 			require.NotNil(t, cmd, "missing command %q", name)
-			assert.NotNil(t, cmd.Before, "missing Before hook on %q", name)
+			assert.NotNil(t, cmd.Action, "missing Action on %q", name)
 			var found *cli.DurationFlag
 			for _, f := range cmd.Flags {
 				if df, ok := f.(*cli.DurationFlag); ok && df.Name == "retry-max-elapsed-time" {
@@ -190,11 +190,11 @@ func TestApp_RetryMaxElapsedTimeFlag(t *testing.T) {
 		app := newApp()
 		var gotDuration time.Duration
 		var actionRunFn func(context.Context, *exec.Command) error
-		app.Command("build-docker").Action = func(c *cli.Context) error {
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
 			gotDuration = c.Duration("retry-max-elapsed-time")
 			actionRunFn = exec.GetRunFn(c.Context)
 			return nil
-		}
+		})
 		baseCtx := exec.NewContext(context.Background(), func(context.Context, *exec.Command) error { return nil })
 		baseRunFn := exec.GetRunFn(baseCtx)
 		args := append([]string{"build-images", "build-docker"}, testBuildDockerRequiredArgs...)
@@ -208,10 +208,10 @@ func TestApp_RetryMaxElapsedTimeFlag(t *testing.T) {
 		app := newApp()
 		attempts := 0
 		var gotDuration time.Duration
-		app.Command("build-docker").Action = func(c *cli.Context) error {
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
 			gotDuration = c.Duration("retry-max-elapsed-time")
 			return exec.Run(c.Context, &exec.Command{Name: "fail"})
-		}
+		})
 		baseCtx := exec.NewContext(context.Background(), func(context.Context, *exec.Command) error {
 			attempts++
 			time.Sleep(time.Millisecond)
@@ -227,10 +227,10 @@ func TestApp_RetryMaxElapsedTimeFlag(t *testing.T) {
 	t.Run("zero duration accepted", func(t *testing.T) {
 		app := newApp()
 		var gotDuration time.Duration
-		app.Command("build-docker").Action = func(c *cli.Context) error {
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
 			gotDuration = c.Duration("retry-max-elapsed-time")
 			return nil
-		}
+		})
 		args := append([]string{"build-images", "build-docker", "--retry-max-elapsed-time=0"}, testBuildDockerRequiredArgs...)
 		require.NoError(t, app.RunContext(context.Background(), args))
 		assert.Zero(t, gotDuration)
@@ -239,41 +239,16 @@ func TestApp_RetryMaxElapsedTimeFlag(t *testing.T) {
 	t.Run("negative duration rejected", func(t *testing.T) {
 		app := newApp()
 		ran := false
-		app.Command("build-docker").Action = func(c *cli.Context) error {
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
 			ran = true
 			return nil
-		}
+		})
 		args := append([]string{"build-images", "build-docker", "--retry-max-elapsed-time=-1s"}, testBuildDockerRequiredArgs...)
 		err := app.RunContext(context.Background(), args)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "--retry-max-elapsed-time")
 		assert.False(t, ran)
 	})
-
-	t.Run("parsed after common.Init flag.Parse", func(t *testing.T) {
-		cmd := osexec.Command(os.Args[0], "-test.run=^TestApp_CommonInitSubprocess$")
-		cmd.Env = append(os.Environ(), "GO_BUILD_IMAGES_COMMON_INIT_TEST=1")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
-	})
-}
-
-func TestApp_CommonInitSubprocess(t *testing.T) {
-	if os.Getenv("GO_BUILD_IMAGES_COMMON_INIT_TEST") != "1" {
-		return
-	}
-	os.Args = append([]string{"build-images", "build-docker", "--retry-max-elapsed-time=1h"}, testBuildDockerRequiredArgs...)
-	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ExitOnError)
-	common.Init()
-
-	app := newApp()
-	var gotDuration time.Duration
-	app.Command("build-docker").Action = func(c *cli.Context) error {
-		gotDuration = c.Duration("retry-max-elapsed-time")
-		return nil
-	}
-	require.NoError(t, app.RunContext(context.Background(), os.Args))
-	assert.Equal(t, time.Hour, gotDuration)
 }
 
 func TestApp_BuildBazelAlias(t *testing.T) {
@@ -414,5 +389,273 @@ func TestWithPermanentNoNewChanges(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, output, "https://skia-review.googlesource.com/c/k8s-config/+/1001")
 		assert.Equal(t, 3, attempts)
+	})
+}
+
+func parseRunOptions(t *testing.T, extraArgs ...string) (td.RunOptions, error) {
+	t.Helper()
+	app := newApp()
+	var opts td.RunOptions
+	var optsErr error
+	app.Command("build-docker").Action = func(c *cli.Context) error {
+		opts, optsErr = buildRunOptions(c)
+		return nil
+	}
+	args := append([]string{"build-images", "build-docker"}, extraArgs...)
+	args = append(args, testBuildDockerRequiredArgs...)
+	require.NoError(t, app.RunContext(context.Background(), args))
+	return opts, optsErr
+}
+
+func TestApp_TaskDriverFlags(t *testing.T) {
+	t.Run("registered on every subcommand with empty default td-url", func(t *testing.T) {
+		app := newApp()
+		requiredFlags := []string{
+			"louhi-execution-id",
+			"louhi-flow-name",
+			"louhi-project-id",
+			"louhi-stage",
+			"td-project-id",
+			"td-url",
+		}
+		pubsubCommands := map[string]bool{
+			"update-references": true,
+			"upload-cl":         true,
+		}
+		for _, cmd := range app.Commands {
+			assert.NotNil(t, cmd.Action, "missing Action on %q", cmd.Name)
+			flagNames := map[string]bool{}
+			for _, f := range cmd.Flags {
+				for _, n := range f.Names() {
+					flagNames[n] = true
+				}
+				if sf, ok := f.(*cli.StringFlag); ok && sf.Name == "td-url" {
+					assert.Empty(t, sf.Value, "--td-url must not have a hard-coded default on %q", cmd.Name)
+				}
+			}
+			for _, req := range requiredFlags {
+				assert.True(t, flagNames[req], "missing --%s on %q", req, cmd.Name)
+			}
+			assert.Equal(t, pubsubCommands[cmd.Name], flagNames["louhi-pubsub-project"], "unexpected --louhi-pubsub-project registration on %q", cmd.Name)
+		}
+	})
+
+	t.Run("local mode ignores louhi flags", func(t *testing.T) {
+		opts, err := parseRunOptions(t,
+			"--louhi-execution-id=exec-123",
+			"--louhi-project-id=6316342352543744",
+			"--louhi-flow-name=Build Foo",
+		)
+		require.NoError(t, err)
+		assert.Empty(t, opts.ProjectID)
+		assert.Empty(t, opts.TaskID)
+		assert.Empty(t, opts.ParentStepID)
+		assert.Equal(t, "build-images build-docker", opts.TaskName)
+		assert.Equal(t, "-", opts.Output)
+		require.NotNil(t, opts.Properties)
+		assert.True(t, opts.Properties.Local)
+		assert.Empty(t, opts.Properties.LouhiExecutionID)
+	})
+
+	t.Run("cloud logging mode builds louhi stage options and trims whitespace", func(t *testing.T) {
+		opts, err := parseRunOptions(t,
+			"--td-project-id= skia-swarming-bots-internal ",
+			"--louhi-execution-id= 5660155978317824 ",
+			"--louhi-project-id= 6316342352543744 ",
+			"--louhi-flow-name= Build Foo ",
+			"--louhi-stage= Build Docker Image ",
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "skia-swarming-bots-internal", opts.ProjectID)
+		assert.Equal(t, "louhi-5660155978317824", opts.TaskID)
+		assert.Equal(t, "Build Docker Image", opts.TaskName)
+		assert.Equal(t, td.StepIDRoot, opts.ParentStepID)
+		assert.Empty(t, opts.Output)
+		assert.Equal(t, &td.RunProperties{
+			LouhiExecutionID: "5660155978317824",
+			LouhiProjectID:   "6316342352543744",
+			LouhiFlowName:    "Build Foo",
+		}, opts.Properties)
+		require.NoError(t, opts.Properties.Validate())
+	})
+
+	t.Run("cloud logging mode defaults stage name to subcommand when louhi-stage is empty", func(t *testing.T) {
+		opts, err := parseRunOptions(t,
+			"--td-project-id=skia-swarming-bots-internal",
+			"--louhi-execution-id=exec-456",
+			"--louhi-project-id=6316342352543744",
+			"--louhi-flow-name=Build Foo",
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "build-images build-docker", opts.TaskName)
+	})
+
+	t.Run("whitespace-only td-project-id runs locally and missing louhi metadata is rejected", func(t *testing.T) {
+		opts, err := parseRunOptions(t, "--td-project-id=   ")
+		require.NoError(t, err)
+		require.NotNil(t, opts.Properties)
+		assert.True(t, opts.Properties.Local)
+
+		_, err = parseRunOptions(t,
+			"--td-project-id=skia-swarming-bots-internal",
+			"--louhi-execution-id=   ",
+			"--louhi-project-id=6316342352543744",
+			"--louhi-flow-name=Build Foo",
+		)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "execution ID")
+
+		_, err = parseRunOptions(t,
+			"--td-project-id=skia-swarming-bots-internal",
+			"--louhi-execution-id=exec-456",
+			"--louhi-flow-name=Build Foo",
+		)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "LouhiProjectID")
+
+		_, err = parseRunOptions(t,
+			"--td-project-id=skia-swarming-bots-internal",
+			"--louhi-execution-id=exec-456",
+			"--louhi-project-id=6316342352543744",
+		)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "FlowName")
+	})
+
+	t.Run("hash in louhi-execution-id rejected before running action", func(t *testing.T) {
+		app := newApp()
+		ran := false
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
+			ran = true
+			return nil
+		})
+		args := append([]string{
+			"build-images", "build-docker",
+			"--td-project-id=skia-swarming-bots-internal",
+			"--louhi-execution-id=bad#id",
+			"--louhi-project-id=6316342352543744",
+			"--louhi-flow-name=Build Foo",
+			"--louhi-stage=Build Docker Image",
+		}, testBuildDockerRequiredArgs...)
+		err := app.RunContext(context.Background(), args)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "#")
+		assert.False(t, ran)
+	})
+}
+
+func captureStepReport(t *testing.T, fn func()) *td.StepReport {
+	t.Helper()
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+
+	var buf bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(&buf, r)
+		done <- copyErr
+	}()
+
+	func() {
+		defer func() {
+			os.Stdout = origStdout
+			_ = w.Close()
+		}()
+		fn()
+	}()
+
+	require.NoError(t, <-done)
+	require.NoError(t, r.Close())
+	if buf.Len() == 0 {
+		return nil
+	}
+	var report td.StepReport
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &report), "stdout: %s", buf.String())
+	return &report
+}
+
+func TestApp_TaskDriverLifecycle(t *testing.T) {
+	t.Run("success finalizes run via deferred td.EndRun", func(t *testing.T) {
+		app := newApp()
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
+			return nil
+		})
+		args := append([]string{"build-images", "build-docker"}, testBuildDockerRequiredArgs...)
+		report := captureStepReport(t, func() {
+			require.NoError(t, app.RunContext(context.Background(), args))
+		})
+		require.NotNil(t, report)
+		assert.Equal(t, td.StepResultSuccess, report.Result)
+		assert.Empty(t, report.Errors)
+		assert.Empty(t, report.Exceptions)
+	})
+
+	t.Run("real subcommand error marks root step FAILURE", func(t *testing.T) {
+		app := newApp()
+		args := []string{
+			"build-images", "upload-cl",
+			"--commit-subject=Test",
+			"--email=bot@example.com",
+			"--dedup-topic=invalid topic with spaces",
+		}
+		report := captureStepReport(t, func() {
+			require.Error(t, app.RunContext(context.Background(), args))
+		})
+		require.NotNil(t, report)
+		assert.Equal(t, td.StepResultFailure, report.Result)
+		require.Len(t, report.Errors, 1)
+		assert.Contains(t, report.Errors[0], "invalid topic with spaces")
+		assert.Empty(t, report.Exceptions)
+	})
+
+	t.Run("non-error panic handled natively by deferred td.EndRun", func(t *testing.T) {
+		app := newApp()
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
+			panic("unexpected boom")
+		})
+		args := append([]string{"build-images", "build-docker"}, testBuildDockerRequiredArgs...)
+		report := captureStepReport(t, func() {
+			assert.PanicsWithValue(t, "unexpected boom", func() {
+				_ = app.RunContext(context.Background(), args)
+			})
+		})
+		require.NotNil(t, report)
+		assert.Equal(t, td.StepResultException, report.Result)
+		assert.Empty(t, report.Errors)
+		require.Len(t, report.Exceptions, 1)
+		assert.Contains(t, report.Exceptions[0], "Caught panic: unexpected boom")
+	})
+
+	t.Run("error panic handled natively by deferred td.EndRun", func(t *testing.T) {
+		app := newApp()
+		boomErr := errors.New("fatal action error")
+		app.Command("build-docker").Action = actionAsTaskDriver(func(c *cli.Context) error {
+			panic(boomErr)
+		})
+		args := append([]string{"build-images", "build-docker"}, testBuildDockerRequiredArgs...)
+		report := captureStepReport(t, func() {
+			assert.PanicsWithValue(t, boomErr, func() {
+				_ = app.RunContext(context.Background(), args)
+			})
+		})
+		require.NotNil(t, report)
+		assert.Equal(t, td.StepResultFailure, report.Result)
+		require.Len(t, report.Errors, 1)
+		assert.Equal(t, "fatal action error", report.Errors[0])
+		assert.Empty(t, report.Exceptions)
+	})
+
+	t.Run("validation error before StartRunWithOptions skips EndRun", func(t *testing.T) {
+		app := newApp()
+		args := append([]string{
+			"build-images", "build-docker",
+			"--td-project-id=skia-swarming-bots-internal",
+		}, testBuildDockerRequiredArgs...)
+		report := captureStepReport(t, func() {
+			require.Error(t, app.RunContext(context.Background(), args))
+		})
+		assert.Nil(t, report)
 	})
 }
