@@ -1007,6 +1007,9 @@ func (g *Gerrit) SetReviewWithComments(ctx context.Context, issue *ChangeInfo, m
 	if len(attentionSetInputs) > 0 {
 		postData["add_to_attention_set"] = attentionSetInputs
 	}
+	if g.cfg != nil && g.cfg.IgnoreAutomaticAttentionSetRules {
+		postData["ignore_automatic_attention_set_rules"] = true
+	}
 	if len(comments) > 0 {
 		postData["comments"] = comments
 	}

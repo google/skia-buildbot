@@ -1087,3 +1087,46 @@ func TestSetReviewAndAddCC_UsesNumericRevisionID(t *testing.T) {
 		})
 	}
 }
+
+func TestSetReview_IgnoreAutomaticAttentionSetRules(t *testing.T) {
+	test := func(name string, ignoreAutoAttention bool) {
+		t.Run(name, func(t *testing.T) {
+			var gotBody map[string]interface{}
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "POST", r.Method)
+				require.Equal(t, "/a/changes/myProject~1234/revisions/1/review", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(body, &gotBody))
+				w.WriteHeader(http.StatusOK)
+				_, err = fmt.Fprintln(w, ")]}'\n{}")
+				require.NoError(t, err)
+			}))
+			defer ts.Close()
+
+			cfg := *ConfigChromiumBotCommit
+			cfg.IgnoreAutomaticAttentionSetRules = ignoreAutoAttention
+			api, err := NewGerritWithConfig(&cfg, ts.URL, ts.Client())
+			require.NoError(t, err)
+
+			ci := &ChangeInfo{
+				Project:   "myProject",
+				Issue:     1234,
+				Patchsets: []*Revision{{ID: "ps1", Number: 1}},
+			}
+			err = api.SetReview(context.Background(), ci, "", map[string]int{LabelBotCommit: 1}, []string{"reviewer@google.com"}, NotifyDefault, nil, "", 0, nil)
+			require.NoError(t, err)
+			if ignoreAutoAttention {
+				require.Equal(t, true, gotBody["ignore_automatic_attention_set_rules"])
+			} else {
+				_, ok := gotBody["ignore_automatic_attention_set_rules"]
+				require.False(t, ok)
+			}
+		})
+	}
+	require.True(t, ConfigChromiumBotCommit.IgnoreAutomaticAttentionSetRules)
+	require.False(t, ConfigChromiumBotCommitNoCQ.IgnoreAutomaticAttentionSetRules)
+	require.False(t, ConfigChromium.IgnoreAutomaticAttentionSetRules)
+	test("false omits field", false)
+	test("true sets field", true)
+}

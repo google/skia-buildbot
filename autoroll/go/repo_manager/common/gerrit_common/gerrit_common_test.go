@@ -7,7 +7,9 @@ package gerrit_common
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -241,4 +243,42 @@ func TestSetChangeLabels_AbandonsOnSetReviewError(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, []string{"/a/changes/test-project~123/abandon", "/a/changes/test-project~123/abandon"}, abandonPaths)
 	})
+}
+
+func TestSetChangeLabels_IgnoreAutomaticAttentionSetRules(t *testing.T) {
+	for _, ignoreAutoAttention := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ignore=%v", ignoreAutoAttention), func(t *testing.T) {
+			var gotBody map[string]interface{}
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, http.MethodPost, r.Method)
+				require.Equal(t, "/a/changes/myProject~12345/revisions/1/review", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(body, &gotBody))
+				w.WriteHeader(http.StatusOK)
+				_, err = fmt.Fprintln(w, ")]}'\n{}")
+				require.NoError(t, err)
+			}))
+			defer ts.Close()
+
+			cfg := *gerrit.ConfigChromiumBotCommit
+			cfg.IgnoreAutomaticAttentionSetRules = ignoreAutoAttention
+			g, err := gerrit.NewGerritWithConfig(&cfg, ts.URL, ts.Client())
+			require.NoError(t, err)
+
+			ci := &gerrit.ChangeInfo{
+				Project:   "myProject",
+				Issue:     12345,
+				Patchsets: []*gerrit.Revision{{ID: "ps1", Number: 1}},
+			}
+			err = SetChangeLabels(context.Background(), g, ci, []string{"reviewer@google.com"}, false, false)
+			require.NoError(t, err)
+			if ignoreAutoAttention {
+				require.Equal(t, true, gotBody["ignore_automatic_attention_set_rules"])
+			} else {
+				_, ok := gotBody["ignore_automatic_attention_set_rules"]
+				require.False(t, ok)
+			}
+		})
+	}
 }

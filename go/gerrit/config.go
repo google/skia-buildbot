@@ -237,9 +237,10 @@ var (
 		DryRunActiveLabels: map[string]int{
 			LabelCommitQueue: LabelCommitQueueDryRun,
 		},
-		DryRunSuccessLabels:     map[string]int{},
-		DryRunFailureLabels:     map[string]int{},
-		DryRunUsesTryjobResults: true,
+		DryRunSuccessLabels:              map[string]int{},
+		DryRunFailureLabels:              map[string]int{},
+		DryRunUsesTryjobResults:          true,
+		IgnoreAutomaticAttentionSetRules: true,
 	}
 
 	// ConfigChromiumNoCR is the configuration for Chromium Gerrit hosts
@@ -408,6 +409,12 @@ type Config struct {
 	// DryRunUsesTryjobResults is true if tryjob results should be factored
 	// into dry run success.
 	DryRunUsesTryjobResults bool
+
+	// IgnoreAutomaticAttentionSetRules indicates whether SetReview calls
+	// should set ignore_automatic_attention_set_rules=true in the Gerrit
+	// ReviewInput, preventing automatic attention set updates (for example,
+	// adding reviewers will not automatically add them to the attention set).
+	IgnoreAutomaticAttentionSetRules bool
 }
 
 // all returns true iff all of the given label keys and values are set on the

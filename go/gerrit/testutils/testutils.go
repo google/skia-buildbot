@@ -94,14 +94,17 @@ func (g *MockGerrit) MakePostRequest(ci *gerrit.ChangeInfo, msg string, labels m
 	if labels == nil {
 		labels = map[string]int{}
 	}
+	ignoreAutoAttention := g.Gerrit.Config() != nil && g.Gerrit.Config().IgnoreAutomaticAttentionSetRules
 	req := struct {
-		Labels    map[string]int     `json:"labels"`
-		Message   string             `json:"message"`
-		Reviewers []*gerrit.Reviewer `json:"reviewers"`
+		IgnoreAutomaticAttentionSetRules bool               `json:"ignore_automatic_attention_set_rules,omitempty"`
+		Labels                           map[string]int     `json:"labels"`
+		Message                          string             `json:"message"`
+		Reviewers                        []*gerrit.Reviewer `json:"reviewers"`
 	}{
-		Labels:    labels,
-		Message:   msg,
-		Reviewers: []*gerrit.Reviewer{},
+		IgnoreAutomaticAttentionSetRules: ignoreAutoAttention,
+		Labels:                           labels,
+		Message:                          msg,
+		Reviewers:                        []*gerrit.Reviewer{},
 	}
 	for _, reviewer := range reviewers {
 		req.Reviewers = append(req.Reviewers, &gerrit.Reviewer{
