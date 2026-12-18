@@ -72,6 +72,10 @@ const (
 	// roll before uploading a new roll. This prevents safety-throttling for
 	// rollers which have a very fast commit queue.
 	defaultRollCooldown = 10 * time.Minute
+
+	// Automatic cleanup on repeated upload failures is limited to at most once
+	// per cleanupCooldown without an intervening successful upload.
+	cleanupCooldown = 24 * time.Hour
 )
 
 // AutoRoller is a struct which automates the merging new revisions of one
@@ -79,6 +83,7 @@ const (
 type AutoRoller struct {
 	cfg                   *config.Config
 	cleanup               roller_cleanup.DB
+	cleanupThrottle       *state_machine.Throttler
 	client                *http.Client
 	codereview            codereview.CodeReview
 	commitMsgBuilder      *commit_msg.Builder
@@ -276,6 +281,16 @@ func NewAutoRoller(ctx context.Context, c *config.Config, emailer email.Client, 
 		return nil, skerr.Wrapf(err, "Failed to create upload failure throttler")
 	}
 	arb.uploadFailureThrottle = uploadFailureThrottle
+
+	var cleanupThrottlePeriod time.Duration
+	if arb.hasLocalCheckout() {
+		cleanupThrottlePeriod = cleanupCooldown
+	}
+	cleanupThrottle, err := state_machine.NewThrottler(ctx, gcsClient, rollerName+"/cleanup_counter", cleanupThrottlePeriod, 1)
+	if err != nil {
+		return nil, skerr.Wrapf(err, "Failed to create cleanup throttler")
+	}
+	arb.cleanupThrottle = cleanupThrottle
 
 	failureThrottle, err := state_machine.NewThrottler(ctx, gcsClient, rollerName+"/fail_counter", time.Hour, 1)
 	if err != nil {
@@ -562,6 +577,8 @@ func (r *AutoRoller) unthrottle(ctx context.Context) error {
 	if err := r.dryRunSuccessThrottle.Reset(ctx); err != nil {
 		return err
 	}
+	// Intentionally leave cleanupThrottle intact; manual cleanup is triggered
+	// via the Cleanup UI action, which bypasses cleanupThrottle.
 	return nil
 }
 
@@ -718,6 +735,13 @@ func (r *AutoRoller) SafetyThrottle() *state_machine.Throttler {
 // CL upload failures within a time period (reset on successful upload).
 func (r *AutoRoller) UploadFailureThrottle() *state_machine.Throttler {
 	return r.uploadFailureThrottle
+}
+
+// CleanupThrottle returns a state_machine.Throttler limiting how frequently the
+// roller can automatically request local data cleanup (reset on successful
+// upload).
+func (r *AutoRoller) CleanupThrottle() *state_machine.Throttler {
+	return r.cleanupThrottle
 }
 
 // SuccessThrottle returns a state_machine.Throttler indicating whether we have
@@ -929,6 +953,23 @@ func truncateError(errStr string) string {
 	return strings.Join(truncated, "\n")
 }
 
+// cleanupIfNeeded checks roller_cleanup.DB for any pending cleanup request and,
+// if one exists, deletes local data and returns true.
+func (r *AutoRoller) cleanupIfNeeded(ctx context.Context) (bool, error) {
+	needsCleanup, err := roller_cleanup.NeedsCleanup(ctx, r.cleanup, r.roller)
+	if err != nil {
+		return false, skerr.Wrap(err)
+	}
+	if !needsCleanup {
+		return false, nil
+	}
+	sklog.Warningf("Deleting local data and exiting...")
+	if err := r.DeleteLocalData(ctx); err != nil {
+		return false, skerr.Wrap(err)
+	}
+	return true, nil
+}
+
 // Tick runs one iteration of the roller.
 func (r *AutoRoller) Tick(ctx context.Context) error {
 	r.runningMtx.Lock()
@@ -937,15 +978,11 @@ func (r *AutoRoller) Tick(ctx context.Context) error {
 	sklog.Infof("Running autoroller.")
 
 	// Cleanup and exit if requested.
-	needsCleanup, err := roller_cleanup.NeedsCleanup(ctx, r.cleanup, r.roller)
+	cleanedUp, err := r.cleanupIfNeeded(ctx)
 	if err != nil {
 		return skerr.Wrap(err)
 	}
-	if needsCleanup {
-		sklog.Warningf("Deleting local data and exiting...")
-		if err := r.DeleteLocalData(ctx); err != nil {
-			return skerr.Wrap(err)
-		}
+	if cleanedUp {
 		// TODO(borenet): Should we instead pass in a cancel function for the
 		// top-level Context, so that things can shut down cleanly?
 		os.Exit(0)

@@ -207,6 +207,10 @@ type AutoRollerImpl interface {
 	// period (reset on successful upload).
 	UploadFailureThrottle() *Throttler
 
+	// Return a Throttler limiting how frequently the roller can automatically
+	// request local data cleanup (reset on successful upload).
+	CleanupThrottle() *Throttler
+
 	// Return a Throttler indicating whether we have successfully rolled too
 	// many times within a time period.
 	SuccessThrottle() *Throttler
@@ -366,6 +370,11 @@ func New(ctx context.Context, impl AutoRollerImpl, n *notifier.AutoRollNotifier,
 				sklog.Errorf("Failed to reset upload failure throttle: %s", err)
 			}
 		}
+		if s.a.CleanupThrottle().Get() > 0 {
+			if err := s.a.CleanupThrottle().Reset(ctx); err != nil {
+				sklog.Errorf("Failed to reset cleanup throttle: %s", err)
+			}
+		}
 		msg := fmt.Sprintf("The roller has uploaded a new roll attempt: %s", roll.IssueURL())
 		if dryRun {
 			msg = fmt.Sprintf("The roller has uploaded a new dry run attempt: %s", roll.IssueURL())
@@ -503,11 +512,17 @@ func New(ctx context.Context, impl AutoRollerImpl, n *notifier.AutoRollNotifier,
 	b.F(F_NOTIFY_SAFETY_THROTTLE, func(ctx context.Context) error {
 		n.SendSafetyThrottled(ctx, s.a.SafetyThrottle().ThrottledUntil())
 		if s.a.UploadFailureThrottle().IsThrottled() {
-			if err := s.a.RequestCleanup(ctx, "Safety throttled due to CL upload failures"); err != nil {
-				return err
+			if !s.a.CleanupThrottle().IsThrottled() {
+				if err := s.a.RequestCleanup(ctx, "Safety throttled due to CL upload failures"); err != nil {
+					return err
+				}
+				if err := s.a.CleanupThrottle().Inc(ctx); err != nil {
+					sklog.Errorf("Failed to increment cleanup throttle: %s", err)
+				}
+			} else {
+				sklog.Warningf("Skipping automatic cleanup request: cleanup throttle is active until %s", s.a.CleanupThrottle().ThrottledUntil())
 			}
-			// RequestCleanup already succeeded; log reset failures rather than
-			// failing the state transition.
+			// Log reset failures rather than failing the state transition.
 			if err := s.a.UploadFailureThrottle().Reset(ctx); err != nil {
 				sklog.Errorf("Failed to reset upload failure throttle: %s", err)
 			}

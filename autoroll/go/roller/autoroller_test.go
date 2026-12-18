@@ -436,6 +436,84 @@ func TestRequestCleanup(t *testing.T) {
 	}
 }
 
+func TestUnthrottlePreservesCleanupThrottle(t *testing.T) {
+	ctx := context.Background()
+	gcsClient := mem_gcsclient.New("test-bucket")
+	newThrottler := func(name string, d time.Duration) *state_machine.Throttler {
+		th, err := state_machine.NewThrottler(ctx, gcsClient, "roller/"+name, d, 1)
+		require.NoError(t, err)
+		require.NoError(t, th.Inc(ctx))
+		require.True(t, th.IsThrottled())
+		return th
+	}
+
+	r := &AutoRoller{
+		cleanupThrottle:       newThrottler("cleanup", cleanupCooldown),
+		dryRunSuccessThrottle: newThrottler("dry_run_success", time.Hour),
+		failureThrottle:       newThrottler("failure", time.Hour),
+		safetyThrottle:        newThrottler("safety", time.Hour),
+		successThrottle:       newThrottler("success", time.Hour),
+		uploadFailureThrottle: newThrottler("upload_failure", time.Hour),
+	}
+
+	require.NoError(t, r.unthrottle(ctx))
+	require.False(t, r.dryRunSuccessThrottle.IsThrottled())
+	require.False(t, r.failureThrottle.IsThrottled())
+	require.False(t, r.safetyThrottle.IsThrottled())
+	require.False(t, r.successThrottle.IsThrottled())
+	require.False(t, r.uploadFailureThrottle.IsThrottled())
+	require.True(t, r.cleanupThrottle.IsThrottled())
+}
+
+func TestManualCleanupBypassesCleanupThrottle(t *testing.T) {
+	ts := time.Unix(1715005596, 0)
+	ctx := context.WithValue(context.Background(), now.ContextKey, now.NowProvider(func() time.Time {
+		return ts
+	}))
+	tmp := t.TempDir()
+	staleFile := filepath.Join(tmp, "stale")
+	require.NoError(t, os.WriteFile(staleFile, []byte("data"), os.ModePerm))
+
+	gcsClient := mem_gcsclient.New("test-bucket")
+	cleanupThrottle, err := state_machine.NewThrottler(ctx, gcsClient, "my-roller/cleanup_counter", cleanupCooldown, 1)
+	require.NoError(t, err)
+	require.NoError(t, cleanupThrottle.Inc(ctx))
+	require.True(t, cleanupThrottle.IsThrottled())
+
+	mockCleanup := roller_cleanup_mocks.NewDB(t)
+	mockCleanup.On("History", ctx, "my-roller", 1).Return([]*roller_cleanup.CleanupRequest{
+		{
+			RollerID:      "my-roller",
+			NeedsCleanup:  true,
+			User:          "human@google.com",
+			Timestamp:     ts,
+			Justification: "Manual UI cleanup",
+		},
+	}, nil).Once()
+	mockCleanup.On("RequestCleanup", ctx, &roller_cleanup.CleanupRequest{
+		RollerID:      "my-roller",
+		NeedsCleanup:  false,
+		User:          "my-roller",
+		Timestamp:     ts,
+		Justification: "Deleted local data",
+	}).Return(nil).Once()
+
+	r := &AutoRoller{
+		cleanup:         mockCleanup,
+		cleanupThrottle: cleanupThrottle,
+		roller:          "my-roller",
+		workdir:         tmp,
+	}
+
+	// Verify AutoRoller's cleanup check executes manual cleanup requests even
+	// while cleanupThrottle is active.
+	cleanedUp, err := r.cleanupIfNeeded(ctx)
+	require.NoError(t, err)
+	require.True(t, cleanedUp)
+	_, err = os.Stat(staleFile)
+	require.True(t, os.IsNotExist(err))
+}
+
 func TestHandleManualRolls_SkipsNoOpPut(t *testing.T) {
 	ctx := context.Background()
 	const rollerName = "fake-roller"
@@ -698,6 +776,7 @@ func newTickTestHarness(
 			ChildDisplayName: "child",
 		},
 		cleanup:               mockCleanup,
+		cleanupThrottle:       newThrottler("cleanup"),
 		codereview:            cr,
 		commitMsgBuilder:      commitMsgBuilder,
 		dryRunSuccessThrottle: newThrottler("dry_run_success"),
