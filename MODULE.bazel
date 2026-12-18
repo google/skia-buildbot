@@ -462,7 +462,7 @@ oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 # and looking for sha256 on the jsfiddle-final image.
 oci.pull(
     name = "pinned_jsfiddle",
-    digest = "sha256:1ebcc526a4eaf9c11afebcf6ca1321da75bfd7301221fdf79a8fc9ce21eb588a",
+    digest = "sha256:d1b1a629acb95ee6454d92f42eebf3e9723624a910cade68b049d643d55c34e7",
     image = "gcr.io/skia-public/jsfiddle-final",
 )
 use_repo(oci, "pinned_jsfiddle")
