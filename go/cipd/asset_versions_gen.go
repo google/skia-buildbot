@@ -26,7 +26,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/luci-auth/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/luci-auth/${platform}",
-		Version: "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
+		Version: "git_revision:edfa0ad4c04a0762610155fe39455b91af37d014",
 	},
 	"infra/tools/luci/docker-credential-luci/${platform}": {
 		Path:    ".",
