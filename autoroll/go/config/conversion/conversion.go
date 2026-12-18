@@ -93,6 +93,9 @@ func ConvertConfig(ctx context.Context, cfg *config.Config, relPath, dstDir stri
 
 	// Run kube-conf-gen to generate the backend config file.
 	baseName, relDir := splitAndProcessPath(relPath)
+	if cluster := filepath.Clean(relDir); cluster != "." && cluster != ".." && !filepath.IsAbs(cluster) && !strings.ContainsAny(cluster, `/\`) {
+		cfgMap["cluster"] = cluster
+	}
 	baseNameParts := strings.Split(baseName, ".")
 	baseNameSuffix := strings.Join(baseNameParts[:len(baseNameParts)-1], ".")
 	dstPath := filepath.Join(dstDir, relDir, fmt.Sprintf("autoroll-be-%s.yaml", baseNameSuffix))
