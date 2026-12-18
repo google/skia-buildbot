@@ -376,7 +376,7 @@
         "--cipd",
         "cipd_bin_packages:infra/tools/luci/git-credential-luci/${platform}@git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
         "--cipd",
-        "cipd_bin_packages:infra/tools/luci/isolate/${platform}@git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
+        "cipd_bin_packages:infra/tools/luci/isolate/${platform}@git_revision:edfa0ad4c04a0762610155fe39455b91af37d014",
         "--cipd",
         "task_drivers:skia/tools/bazel_test_all/${platform}@git_revision:5fd64cde2a213f6cab946f50d9e2456f1fe4c83f",
         "--cipd",
