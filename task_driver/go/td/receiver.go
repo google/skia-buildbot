@@ -225,7 +225,7 @@ func (r *ReportReceiver) HandleMessage(m *Message) error {
 			StepProperties: m.Step,
 			Logs:           map[string]*bytes.Buffer{},
 		}
-		if strings.Contains(m.Step.Id, StepIDRoot) {
+		if r.root == nil || strings.Contains(m.Step.Id, StepIDRoot) {
 			r.root = s
 		} else {
 			parent, err := r.findStep(m.Step.Parent)

@@ -115,7 +115,7 @@ export class TaskDriverSk extends HTMLElement {
                     `
                   )
                 : ''}
-              ${!s.properties.local
+              ${!s.properties.local && s.properties.swarmingTask
                 ? propLine(
                     'Task Scheduler',
                     html`
@@ -124,6 +124,27 @@ export class TaskDriverSk extends HTMLElement {
                       >
                     `
                   )
+                : ''}
+              ${s.properties.louhiExecutionId
+                ? propLine(
+                    'Louhi Execution',
+                    s.properties.louhiProjectId
+                      ? html`
+                          <a
+                            href="${`https://louhi.corp.goog/${encodeURIComponent(
+                              s.properties.louhiProjectId
+                            )}/execution-detail/${encodeURIComponent(
+                              s.properties.louhiExecutionId
+                            )}`}"
+                            target="_blank"
+                            >${s.properties.louhiExecutionId}</a
+                          >
+                        `
+                      : s.properties.louhiExecutionId
+                  )
+                : ''}
+              ${s.properties.louhiFlowName
+                ? propLine('Louhi Flow', s.properties.louhiFlowName)
                 : ''}
             `
           : ''

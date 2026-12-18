@@ -88,6 +88,24 @@ func TestDB(t sktest.TestingT, d db.DB) {
 		Timestamp: m.Timestamp,
 	})
 	assertdeep.Equal(t, r, expect)
+
+	// Verify another task whose ID shares a prefix does not collide on lookup.
+	otherID := id + "-other"
+	otherMsg := &td.Message{
+		ID:        uuid.New().String(),
+		TaskId:    otherID,
+		StepId:    td.StepIDRoot,
+		Timestamp: time.Now().Truncate(time.Millisecond),
+		Type:      td.MsgType_StepStarted,
+		Step: &td.StepProperties{
+			Id: td.StepIDRoot,
+		},
+	}
+	require.NoError(t, otherMsg.Validate())
+	require.NoError(t, d.UpdateTaskDriver(ctx, otherID, otherMsg))
+	r, err = d.GetTaskDriver(ctx, id)
+	require.NoError(t, err)
+	assertdeep.Equal(t, r, expect)
 }
 
 // Verify that messages can arrive in any order with the same result.

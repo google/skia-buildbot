@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
+
+go_library(
+    name = "louhi",
+    srcs = ["louhi.go"],
+    importpath = "go.skia.org/infra/task_driver/go/lib/louhi",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//go/skerr",
+        "//task_driver/go/td",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "louhi_test",
+    srcs = ["louhi_test.go"],
+    embed = [":louhi"],
+    deps = [
+        "//task_driver/go/td",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

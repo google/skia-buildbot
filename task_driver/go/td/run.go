@@ -7,7 +7,6 @@ package td
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"go.skia.org/infra/go/common"
 	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/luciauth"
+	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/sklog/cloudlogging"
 	"go.skia.org/infra/go/sklog/sklogimpl"
@@ -64,33 +64,54 @@ var (
 
 // RunProperties are properties for a single run of a Task Driver.
 type RunProperties struct {
-	Local          bool   `json:"local"`
-	SwarmingBot    string `json:"swarmingBot,omitempty"`
-	SwarmingServer string `json:"swarmingServer,omitempty"`
-	SwarmingTask   string `json:"swarmingTask,omitempty"`
+	Local            bool   `json:"local"`
+	SwarmingBot      string `json:"swarmingBot,omitempty"`
+	SwarmingServer   string `json:"swarmingServer,omitempty"`
+	SwarmingTask     string `json:"swarmingTask,omitempty"`
+	LouhiExecutionID string `json:"louhiExecutionId,omitempty"`
+	LouhiProjectID   string `json:"louhiProjectId,omitempty"`
+	LouhiFlowName    string `json:"louhiFlowName,omitempty"`
 }
 
 // Validate implements util.Validator.
 func (p *RunProperties) Validate() error {
+	hasSwarming := p.SwarmingBot != "" || p.SwarmingServer != "" || p.SwarmingTask != ""
+	hasLouhi := p.LouhiExecutionID != "" || p.LouhiProjectID != "" || p.LouhiFlowName != ""
 	if p.Local {
 		if p.SwarmingBot != "" {
-			return errors.New("SwarmingBot must be empty for local runs!")
+			return skerr.Fmt("SwarmingBot must be empty for local runs!")
 		}
 		if p.SwarmingServer != "" {
-			return errors.New("SwarmingServer must be empty for local runs!")
+			return skerr.Fmt("SwarmingServer must be empty for local runs!")
 		}
 		if p.SwarmingTask != "" {
-			return errors.New("SwarmingTask must be empty for local runs!")
+			return skerr.Fmt("SwarmingTask must be empty for local runs!")
+		}
+		if hasLouhi {
+			return skerr.Fmt("Louhi properties must be empty for local runs!")
+		}
+	} else if hasLouhi {
+		if hasSwarming {
+			return skerr.Fmt("Swarming properties must be empty for Louhi runs!")
+		}
+		if p.LouhiExecutionID == "" {
+			return skerr.Fmt("LouhiExecutionID is required for Louhi runs!")
+		}
+		if p.LouhiProjectID == "" {
+			return skerr.Fmt("LouhiProjectID is required for Louhi runs!")
+		}
+		if p.LouhiFlowName == "" {
+			return skerr.Fmt("LouhiFlowName is required for Louhi runs!")
 		}
 	} else {
 		if p.SwarmingBot == "" {
-			return errors.New("SwarmingBot is required for non-local runs!")
+			return skerr.Fmt("SwarmingBot is required for non-local runs!")
 		}
 		if p.SwarmingServer == "" {
-			return errors.New("SwarmingServer is required for non-local runs!")
+			return skerr.Fmt("SwarmingServer is required for non-local runs!")
 		}
 		if p.SwarmingTask == "" {
-			return errors.New("SwarmingTask is required for non-local runs!")
+			return skerr.Fmt("SwarmingTask is required for non-local runs!")
 		}
 	}
 	return nil
@@ -102,10 +123,13 @@ func (p *RunProperties) Copy() *RunProperties {
 		return nil
 	}
 	return &RunProperties{
-		Local:          p.Local,
-		SwarmingBot:    p.SwarmingBot,
-		SwarmingServer: p.SwarmingServer,
-		SwarmingTask:   p.SwarmingTask,
+		Local:            p.Local,
+		SwarmingBot:      p.SwarmingBot,
+		SwarmingServer:   p.SwarmingServer,
+		SwarmingTask:     p.SwarmingTask,
+		LouhiExecutionID: p.LouhiExecutionID,
+		LouhiProjectID:   p.LouhiProjectID,
+		LouhiFlowName:    p.LouhiFlowName,
 	}
 }
 
@@ -137,84 +161,131 @@ func StartRunWithErr(projectId, taskId, taskName, output *string, local *bool) (
 		// swarming.py as an alternative to --swarming.
 		errTmpl := "--local was supplied but %s environment variable was found. Was --local used by accident?"
 		if swarmingBot != "" {
-			return nil, fmt.Errorf(errTmpl, envVarSwarmingBot)
+			return nil, skerr.Fmt(errTmpl, envVarSwarmingBot)
 		} else if swarmingTask != "" {
-			return nil, fmt.Errorf(errTmpl, envVarSwarmingTask)
+			return nil, skerr.Fmt(errTmpl, envVarSwarmingTask)
 		}
-
-		// Prevent clobbering real task data for local tasks.
-		hostname, err := os.Hostname()
-		if err != nil {
-			return nil, err
-		}
-		*taskId = fmt.Sprintf("%s_%s", hostname, uuid.New())
 	} else {
 		// Check to make sure that we're not running locally and the
 		// user forgot to use --local.
 		errTmpl := "--local was not supplied but environment variable %s was not found. Did you forget to use --local?"
 		if swarmingBot == "" {
-			return nil, fmt.Errorf(errTmpl, envVarSwarmingBot)
+			return nil, skerr.Fmt(errTmpl, envVarSwarmingBot)
 		} else if swarmingServer == "" {
-			return nil, fmt.Errorf(errTmpl, envVarSwarmingServer)
+			return nil, skerr.Fmt(errTmpl, envVarSwarmingServer)
 		} else if swarmingTask == "" {
-			return nil, fmt.Errorf(errTmpl, envVarSwarmingTask)
+			return nil, skerr.Fmt(errTmpl, envVarSwarmingTask)
 		}
 	}
 
-	// Validate properties and flags.
 	props := &RunProperties{
 		Local:          *local,
 		SwarmingBot:    swarmingBot,
 		SwarmingServer: swarmingServer,
 		SwarmingTask:   swarmingTask,
 	}
-	if err := props.Validate(); err != nil {
-		return nil, err
+	ctx, err := StartRunWithOptions(context.Background(), RunOptions{
+		ProjectID:  *projectId,
+		TaskID:     *taskId,
+		TaskName:   *taskName,
+		Output:     *output,
+		Properties: props,
+	})
+	if err != nil {
+		return nil, skerr.Wrap(err)
 	}
-	if !*local {
-		if *projectId == "" {
-			return nil, fmt.Errorf("Project ID is required.")
+	*taskId = getCtx(ctx).run.taskId
+	return ctx, nil
+}
+
+// RunOptions configures a Task Driver run explicitly, without parsing standard
+// Go flags or reading Swarming environment variables.
+type RunOptions struct {
+	ProjectID   string
+	TaskID      string
+	TaskName    string
+	Output      string
+	Properties  *RunProperties
+	TokenSource oauth2.TokenSource
+	// ParentStepID, when non-empty, starts this process as a new child step
+	// nested under ParentStepID (for example, StepIDRoot for a Louhi stage)
+	// rather than creating and finishing StepIDRoot.
+	ParentStepID string
+}
+
+// StartRunWithOptions begins a new Task Driver run using explicit options.
+func StartRunWithOptions(ctx context.Context, opts RunOptions) (context.Context, error) {
+	if opts.Properties == nil {
+		return nil, skerr.Fmt("RunProperties are required.")
+	}
+	props := opts.Properties.Copy()
+	if err := props.Validate(); err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	if strings.Contains(opts.ParentStepID, "#") {
+		return nil, skerr.Fmt("Parent step ID must not contain '#'.")
+	}
+	taskID := opts.TaskID
+	if props.Local {
+		// Prevent clobbering real task data for local tasks.
+		hostname, err := os.Hostname()
+		if err != nil {
+			return nil, skerr.Wrap(err)
 		}
-		if *taskId == "" {
-			return nil, fmt.Errorf("Task ID is required.")
+		taskID = fmt.Sprintf("%s_%s", hostname, uuid.New())
+	} else {
+		if opts.ProjectID == "" {
+			return nil, skerr.Fmt("Project ID is required.")
 		}
-		if *taskName == "" {
-			return nil, fmt.Errorf("Task name is required.")
+		if taskID == "" {
+			return nil, skerr.Fmt("Task ID is required.")
+		}
+		if strings.Contains(taskID, "#") {
+			return nil, skerr.Fmt("Task ID must not contain '#'.")
+		}
+		if opts.TaskName == "" {
+			return nil, skerr.Fmt("Task name is required.")
 		}
 	}
 
-	// Create the token source.
-	var ts oauth2.TokenSource
-	if *local {
-		var err error
-		ts, err = google.DefaultTokenSource(context.TODO(), authScopes...)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		var err error
-		ts, err = luciauth.NewLUCIContextTokenSource(authScopes...)
-		if err != nil {
-			return nil, fmt.Errorf("Failed to obtain LUCI TokenSource: %s", err)
-		}
+	var stepID string
+	if opts.ParentStepID != "" {
+		stepID = uuid.New().String()
 	}
 
 	// Connect receivers.
 	receiver := MultiReceiver([]Receiver{
 		&DebugReceiver{},
-		newReportReceiver(*output),
+		newReportReceiver(opts.Output),
 	})
 
 	// Initialize Cloud Logging.
-	ctx := context.Background()
-	if *projectId != "" && *taskId != "" && *taskName != "" {
-		labels := map[string]string{
-			"taskId":   *taskId,
-			"taskName": *taskName,
+	if opts.ProjectID != "" && taskID != "" && opts.TaskName != "" {
+		ts := opts.TokenSource
+		if ts == nil {
+			var err error
+			if props.Local || props.LouhiExecutionID != "" {
+				ts, err = google.DefaultTokenSource(ctx, authScopes...)
+				if err != nil {
+					return nil, skerr.Wrap(err)
+				}
+			} else {
+				ts, err = luciauth.NewLUCIContextTokenSource(authScopes...)
+				if err != nil {
+					return nil, skerr.Wrapf(err, "Failed to obtain LUCI TokenSource")
+				}
+			}
 		}
-		logger, err := cloudlogging.New(ctx, *projectId, logID, ts, labels)
+		labels := map[string]string{
+			"taskId":   taskID,
+			"taskName": opts.TaskName,
+		}
+		if stepID != "" {
+			labels["stepId"] = stepID
+		}
+		logger, err := cloudlogging.New(ctx, opts.ProjectID, logID, ts, labels)
 		if err != nil {
-			return nil, err
+			return nil, skerr.Wrap(err)
 		}
 		sklogimpl.SetLogger(sklogimpl.MultiLogger{
 			stdlogging.New(os.Stderr),
@@ -222,7 +293,7 @@ func StartRunWithErr(projectId, taskId, taskName, output *string, local *bool) (
 		})
 		cloudLogging, err := NewCloudLoggingReceiver(logger.Logger())
 		if err != nil {
-			return nil, err
+			return nil, skerr.Wrap(err)
 		}
 		receiver = append(receiver, cloudLogging)
 	}
@@ -231,7 +302,7 @@ func StartRunWithErr(projectId, taskId, taskName, output *string, local *bool) (
 	sklog.Infof("Environment:\n%s", strings.Join(os.Environ(), "\n"))
 
 	// Set up and return the root-level Step.
-	ctx = newRun(ctx, receiver, *taskId, *taskName, props)
+	ctx = newRunWithParent(ctx, receiver, taskID, opts.TaskName, opts.ParentStepID, stepID, props)
 	return ctx, nil
 }
 
@@ -262,6 +333,10 @@ type run struct {
 // newRun returns a context.Context representing a Task Driver run, including
 // creation of a root step.
 func newRun(ctx context.Context, rec Receiver, taskId, taskName string, props *RunProperties) context.Context {
+	return newRunWithParent(ctx, rec, taskId, taskName, "", "", props)
+}
+
+func newRunWithParent(ctx context.Context, rec Receiver, taskId, taskName, parentStepID, stepID string, props *RunProperties) context.Context {
 	r := &run{
 		receiver: rec,
 		taskId:   taskId,
@@ -273,7 +348,16 @@ func newRun(ctx context.Context, rec Receiver, taskId, taskName string, props *R
 	})
 	ctx = execCtx(ctx)
 	env := exec.MergeEnv(os.Environ(), BaseEnv)
-	if wrappedStepID, ok := os.LookupEnv(EnvVarWrappedStepID); ok {
+	if parentStepID != "" {
+		if stepID == "" {
+			stepID = uuid.New().String()
+		}
+		r.send(&Message{
+			Type: MsgType_RunStarted,
+			Run:  props,
+		})
+		ctx = newStep(ctx, stepID, &StepProperties{Id: parentStepID}, Props(taskName).Env(env))
+	} else if wrappedStepID, ok := os.LookupEnv(EnvVarWrappedStepID); ok {
 		// We don't send a RUN_STARTED message, or a STEP_STARTED message for
 		// the root step, because we want all of the steps for this task driver
 		// to nest under the step given by the environment variable. Instead,

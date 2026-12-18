@@ -140,6 +140,11 @@ func TestMessageValidation(t *testing.T) {
 	}, "TaskId is required.")
 	checkNotValid(func() *Message {
 		m := msgRunStarted()
+		m.TaskId = "123#456"
+		return m
+	}, "TaskId must not contain '#'.")
+	checkNotValid(func() *Message {
+		m := msgRunStarted()
 		m.Timestamp = time.Time{}
 		return m
 	}, "Timestamp is required.")

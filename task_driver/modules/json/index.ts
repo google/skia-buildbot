@@ -5,6 +5,9 @@ export interface RunProperties {
 	swarmingBot?: string;
 	swarmingServer?: string;
 	swarmingTask?: string;
+	louhiExecutionId?: string;
+	louhiProjectId?: string;
+	louhiFlowName?: string;
 }
 
 export interface StepData {

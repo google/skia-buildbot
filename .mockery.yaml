@@ -468,6 +468,9 @@ packages:
   go.skia.org/infra/task_driver/go/logs:
     interfaces:
       LogsManager:
+  go.skia.org/infra/task_driver/go/td:
+    interfaces:
+      Receiver:
   go.skia.org/infra/task_scheduler/go/cacher:
     interfaces:
       Cacher:

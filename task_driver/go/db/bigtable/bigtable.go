@@ -92,7 +92,7 @@ func (d *BTDB) GetMessagesForTaskDriver(ctx context.Context, id string) ([]*td.M
 	var decodeErr error
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	if err := d.table.ReadRows(ctx, bigtable.PrefixRange(id), func(row bigtable.Row) bool {
+	if err := d.table.ReadRows(ctx, bigtable.PrefixRange(id+"#"), func(row bigtable.Row) bool {
 		for _, ri := range row[btColumnFamily] {
 			if ri.Column == btColumnFull {
 				var msg td.Message

@@ -340,3 +340,204 @@ func TestTaskDriverForDisplay_LegacySortingByStarted(t *testing.T) {
 	assert.Equal(t, "step-2", displayB.Steps[1].Id)
 	assert.Equal(t, "step-3", displayB.Steps[2].Id)
 }
+
+func TestTaskDriverForDisplay_EqualIndexFallsBackToStarted(t *testing.T) {
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	run := &db.TaskDriverRun{
+		TaskId: "louhi-exec-1",
+		Properties: &td.RunProperties{
+			LouhiExecutionID: "exec-1",
+			LouhiProjectID:   "6316342352543744",
+			LouhiFlowName:    "Build Foo",
+		},
+		Steps: map[string]*db.Step{
+			"stage-2": {
+				Properties: &td.StepProperties{
+					Id:     "stage-2",
+					Parent: td.StepIDRoot,
+					Index:  1,
+					Name:   "update-references",
+				},
+				Started:  base.Add(5 * time.Minute),
+				Finished: base.Add(6 * time.Minute),
+				Result:   td.StepResultSuccess,
+			},
+			"stage-1": {
+				Properties: &td.StepProperties{
+					Id:     "stage-1",
+					Parent: td.StepIDRoot,
+					Index:  1,
+					Name:   "build-bazel",
+				},
+				Started:  base,
+				Finished: base.Add(2 * time.Minute),
+				Result:   td.StepResultSuccess,
+			},
+		},
+	}
+	disp, err := TaskDriverForDisplay(run)
+	require.NoError(t, err)
+	require.NotNil(t, disp.StepDisplay)
+	assert.Equal(t, td.StepIDRoot, disp.Id)
+	assert.Equal(t, "Build Foo", disp.Name)
+	assert.Equal(t, base, disp.Started)
+	assert.Equal(t, base.Add(6*time.Minute), disp.Finished)
+	assert.Equal(t, td.StepResultSuccess, disp.Result)
+	require.Len(t, disp.Steps, 2)
+	assert.Equal(t, "stage-1", disp.Steps[0].Id)
+	assert.Equal(t, "stage-2", disp.Steps[1].Id)
+}
+
+func TestTaskDriverForDisplay_SyntheticRootStates(t *testing.T) {
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	t.Run("in-progress child keeps root in progress with nested sub-steps", func(t *testing.T) {
+		run := &db.TaskDriverRun{
+			TaskId: "louhi-exec-2",
+			Steps: map[string]*db.Step{
+				"stage-1": {
+					Properties: &td.StepProperties{Id: "stage-1", Parent: td.StepIDRoot, Index: 1, Name: "build-bazel"},
+					Started:    base,
+					Finished:   base.Add(time.Minute),
+					Result:     td.StepResultSuccess,
+				},
+				"stage-1-sub": {
+					Properties: &td.StepProperties{Id: "stage-1-sub", Parent: "stage-1", Index: 2, Name: "Clone"},
+					Started:    base.Add(10 * time.Second),
+					Finished:   base.Add(20 * time.Second),
+					Result:     td.StepResultSuccess,
+				},
+				"stage-2": {
+					Properties: &td.StepProperties{Id: "stage-2", Parent: td.StepIDRoot, Index: 1, Name: "update-references"},
+					Started:    base.Add(2 * time.Minute),
+				},
+			},
+		}
+		disp, err := TaskDriverForDisplay(run)
+		require.NoError(t, err)
+		require.NotNil(t, disp.StepDisplay)
+		assert.Equal(t, "louhi-exec-2", disp.Name)
+		assert.Equal(t, base, disp.Started)
+		assert.True(t, disp.Finished.IsZero())
+		assert.Equal(t, td.StepResult(""), disp.Result)
+		require.Len(t, disp.Steps, 2)
+		assert.Equal(t, "stage-1", disp.Steps[0].Id)
+		require.Len(t, disp.Steps[0].Steps, 1)
+		assert.Equal(t, "stage-1-sub", disp.Steps[0].Steps[0].Id)
+		assert.Equal(t, "stage-2", disp.Steps[1].Id)
+	})
+
+	t.Run("exception takes precedence over failure and success", func(t *testing.T) {
+		run := &db.TaskDriverRun{
+			TaskId: "louhi-exec-3",
+			Steps: map[string]*db.Step{
+				"stage-1": {
+					Properties: &td.StepProperties{Id: "stage-1", Parent: td.StepIDRoot, Name: "s1"},
+					Started:    base,
+					Finished:   base.Add(time.Minute),
+					Result:     td.StepResultFailure,
+				},
+				"stage-2": {
+					Properties: &td.StepProperties{Id: "stage-2", Parent: td.StepIDRoot, Name: "s2"},
+					Started:    base.Add(2 * time.Minute),
+					Finished:   base.Add(3 * time.Minute),
+					Result:     td.StepResultException,
+				},
+			},
+		}
+		disp, err := TaskDriverForDisplay(run)
+		require.NoError(t, err)
+		require.NotNil(t, disp.StepDisplay)
+		assert.Equal(t, td.StepResultException, disp.Result)
+		assert.Equal(t, base.Add(3*time.Minute), disp.Finished)
+	})
+
+	t.Run("failure takes precedence over success", func(t *testing.T) {
+		run := &db.TaskDriverRun{
+			TaskId: "louhi-exec-4",
+			Steps: map[string]*db.Step{
+				"stage-1": {
+					Properties: &td.StepProperties{Id: "stage-1", Parent: td.StepIDRoot, Name: "s1"},
+					Started:    base,
+					Finished:   base.Add(time.Minute),
+					Result:     td.StepResultSuccess,
+				},
+				"stage-2": {
+					Properties: &td.StepProperties{Id: "stage-2", Parent: td.StepIDRoot, Name: "s2"},
+					Started:    base.Add(2 * time.Minute),
+					Finished:   base.Add(3 * time.Minute),
+					Result:     td.StepResultFailure,
+				},
+			},
+		}
+		disp, err := TaskDriverForDisplay(run)
+		require.NoError(t, err)
+		require.NotNil(t, disp.StepDisplay)
+		assert.Equal(t, td.StepResultFailure, disp.Result)
+		assert.Equal(t, base.Add(3*time.Minute), disp.Finished)
+	})
+
+	t.Run("failed child without finished timestamp keeps root unfinished", func(t *testing.T) {
+		run := &db.TaskDriverRun{
+			TaskId: "louhi-exec-5",
+			Steps: map[string]*db.Step{
+				"stage-1": {
+					Properties: &td.StepProperties{Id: "stage-1", Parent: td.StepIDRoot, Name: "s1"},
+					Started:    base,
+					Finished:   base.Add(time.Minute),
+					Result:     td.StepResultSuccess,
+				},
+				"stage-2": {
+					Properties: &td.StepProperties{Id: "stage-2", Parent: td.StepIDRoot, Name: "s2"},
+					Started:    base.Add(2 * time.Minute),
+					Result:     td.StepResultFailure,
+				},
+			},
+		}
+		disp, err := TaskDriverForDisplay(run)
+		require.NoError(t, err)
+		require.NotNil(t, disp.StepDisplay)
+		assert.Equal(t, td.StepResultFailure, disp.Result)
+		assert.Equal(t, base, disp.Started)
+		assert.True(t, disp.Finished.IsZero())
+	})
+
+	t.Run("failed child with in-progress sibling keeps root failed and unfinished", func(t *testing.T) {
+		run := &db.TaskDriverRun{
+			TaskId: "louhi-exec-6",
+			Steps: map[string]*db.Step{
+				"stage-1": {
+					Properties: &td.StepProperties{Id: "stage-1", Parent: td.StepIDRoot, Name: "s1"},
+					Started:    base,
+					Finished:   base.Add(time.Minute),
+					Result:     td.StepResultFailure,
+				},
+				"stage-2": {
+					Properties: &td.StepProperties{Id: "stage-2", Parent: td.StepIDRoot, Name: "s2"},
+					Started:    base.Add(2 * time.Minute),
+				},
+			},
+		}
+		disp, err := TaskDriverForDisplay(run)
+		require.NoError(t, err)
+		require.NotNil(t, disp.StepDisplay)
+		assert.Equal(t, td.StepResultFailure, disp.Result)
+		assert.Equal(t, base, disp.Started)
+		assert.True(t, disp.Finished.IsZero())
+	})
+
+	t.Run("orphaned steps without root parent leave StepDisplay nil", func(t *testing.T) {
+		run := &db.TaskDriverRun{
+			TaskId: "task-orphan",
+			Steps: map[string]*db.Step{
+				"orphan": {
+					Properties: &td.StepProperties{Id: "orphan", Parent: "missing-parent", Name: "orphan"},
+					Started:    base,
+				},
+			},
+		}
+		disp, err := TaskDriverForDisplay(run)
+		require.NoError(t, err)
+		assert.Nil(t, disp.StepDisplay)
+	})
+}

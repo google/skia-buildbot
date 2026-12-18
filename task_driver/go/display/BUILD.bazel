@@ -8,6 +8,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//go/sklog",
+        "//go/util",
         "//task_driver/go/db",
         "//task_driver/go/td",
         "@com_github_hashicorp_go_multierror//:go-multierror",

@@ -18,6 +18,7 @@ import (
 
 	multierror "github.com/hashicorp/go-multierror"
 	"go.skia.org/infra/go/sklog"
+	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/task_driver/go/db"
 	"go.skia.org/infra/task_driver/go/td"
 )
@@ -53,10 +54,13 @@ func (s StepSlice) Swap(i, j int) {
 }
 
 func (s StepSlice) Less(i, j int) bool {
-	if s[i].Index != 0 && s[j].Index != 0 {
+	if s[i].Index != s[j].Index && s[i].Index != 0 && s[j].Index != 0 {
 		return s[i].Index < s[j].Index
 	}
-	return s[i].Started.Before(s[j].Started)
+	if !s[i].Started.Equal(s[j].Started) {
+		return s[i].Started.Before(s[j].Started)
+	}
+	return s[i].Id < s[j].Id
 }
 
 // TaskDriverRunDisplay represents a single run of a Task Driver.
@@ -76,6 +80,20 @@ func TaskDriverForDisplay(t *db.TaskDriverRun) (*TaskDriverRunDisplay, error) {
 
 	// Create each StepDisplay.
 	steps := make(map[string]*StepDisplay, len(t.Steps))
+	_, hasRoot := t.Steps[td.StepIDRoot]
+	if !hasRoot && len(t.Steps) > 0 {
+		rootName := t.TaskId
+		if t.Properties != nil && t.Properties.LouhiFlowName != "" {
+			rootName = t.Properties.LouhiFlowName
+		}
+		steps[td.StepIDRoot] = &StepDisplay{
+			StepProperties: &td.StepProperties{
+				Id:   td.StepIDRoot,
+				Name: rootName,
+			},
+			Steps: []*StepDisplay{},
+		}
+	}
 	var helper func(string) error
 	helper = func(id string) error {
 		if _, ok := steps[id]; ok {
@@ -141,6 +159,33 @@ func TaskDriverForDisplay(t *db.TaskDriverRun) (*TaskDriverRunDisplay, error) {
 			if s.Properties.Id == td.StepIDRoot {
 				rv.StepDisplay = steps[s.Properties.Id]
 			}
+		}
+	}
+
+	if !hasRoot {
+		if synthRoot, ok := steps[td.StepIDRoot]; ok && len(synthRoot.Steps) > 0 {
+			synthRoot.Result = td.StepResultSuccess
+			allFinished := true
+			for _, child := range synthRoot.Steps {
+				if !util.TimeIsZero(child.Started) && (util.TimeIsZero(synthRoot.Started) || child.Started.Before(synthRoot.Started)) {
+					synthRoot.Started = child.Started
+				}
+				if child.Result == td.StepResultException {
+					synthRoot.Result = td.StepResultException
+				} else if child.Result == td.StepResultFailure && synthRoot.Result != td.StepResultException {
+					synthRoot.Result = td.StepResultFailure
+				}
+				if child.Result == "" || util.TimeIsZero(child.Finished) {
+					allFinished = false
+					synthRoot.Finished = time.Time{}
+					if synthRoot.Result == td.StepResultSuccess {
+						synthRoot.Result = ""
+					}
+				} else if allFinished && (util.TimeIsZero(synthRoot.Finished) || child.Finished.After(synthRoot.Finished)) {
+					synthRoot.Finished = child.Finished
+				}
+			}
+			rv.StepDisplay = synthRoot
 		}
 	}
 

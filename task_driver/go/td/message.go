@@ -6,6 +6,7 @@
 package td
 
 import (
+	"strings"
 	"time"
 
 	"go.skia.org/infra/go/skerr"
@@ -87,6 +88,8 @@ func (m *Message) Validate() error {
 	}
 	if m.TaskId == "" {
 		return skerr.Fmt("TaskId is required.")
+	} else if strings.Contains(m.TaskId, "#") {
+		return skerr.Fmt("TaskId must not contain '#'.")
 	} else if util.TimeIsZero(m.Timestamp) {
 		return skerr.Fmt("Timestamp is required.")
 	}

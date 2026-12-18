@@ -41,4 +41,34 @@ describe('task-driver-sk', () => {
     const hrefs = Array.from(element.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(hrefs).to.not.include(`/td/${taskDriverData.taskId}`);
   });
+
+  it('renders Louhi link and omits Task Scheduler link for Louhi runs', () => {
+    const data = cloneData();
+    data.taskId = 'louhi-exec-abc';
+    data.properties = {
+      local: false,
+      louhiExecutionId: 'exec-abc',
+      louhiProjectId: '6316342352543744',
+      louhiFlowName: 'Build Foo',
+    };
+    element.data = data;
+    const hrefs = Array.from(element.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).to.not.include('https://task-scheduler.skia.org/task/louhi-exec-abc');
+    expect(hrefs).to.include('https://louhi.corp.goog/6316342352543744/execution-detail/exec-abc');
+    expect(element.textContent).to.include('Build Foo');
+  });
+
+  it('renders plain Louhi execution ID when louhiProjectId is omitted', () => {
+    const data = cloneData();
+    data.taskId = 'louhi-exec-abc';
+    data.properties = {
+      local: false,
+      louhiExecutionId: 'exec-abc',
+    };
+    element.data = data;
+    const hrefs = Array.from(element.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+    expect(hrefs).to.not.include('https://task-scheduler.skia.org/task/louhi-exec-abc');
+    expect(hrefs.filter((h) => h && h.includes('louhi.corp.goog'))).to.have.length(0);
+    expect(element.textContent).to.include('exec-abc');
+  });
 });
