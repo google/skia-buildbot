@@ -641,11 +641,16 @@ type fakeUpdateRepoManager struct {
 	tipRev          *revision.Revision
 	notRolledRevs   []*revision.Revision
 	createRollCalls int
+	createRollErr   error
+	updateErr       error
 }
 
 func (f *fakeUpdateRepoManager) Update(
 	context.Context,
 ) (*revision.Revision, *revision.Revision, []*revision.Revision, error) {
+	if f.updateErr != nil {
+		return nil, nil, nil, f.updateErr
+	}
 	return f.lastRollRev, f.tipRev, f.notRolledRevs, nil
 }
 
@@ -658,6 +663,9 @@ func (f *fakeUpdateRepoManager) CreateNewRoll(
 	_ string,
 ) (int64, error) {
 	f.createRollCalls++
+	if f.createRollErr != nil {
+		return 0, f.createRollErr
+	}
 	return 0, errors.New("unexpected CreateNewRoll")
 }
 
@@ -975,4 +983,45 @@ func TestTick_BatchSizeChangeRecomputesNextRollRev(t *testing.T) {
 		require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
 		require.Equal(t, 0, h.rm.createRollCalls)
 	})
+}
+
+// TestTick_SafetyThrottledKeepsUploadError verifies that the CL upload error
+// stays on the status page while the roller sits in safety throttled (neither
+// error-free ticks nor transient sync errors replace it) and is cleared once
+// the roller leaves the throttle
+func TestTick_SafetyThrottledKeepsUploadError(t *testing.T) {
+	ctx := context.Background()
+	rev0 := &revision.Revision{Id: "R0"}
+	rev1 := &revision.Revision{Id: "R1"}
+	const uploadErr = "could not upload to Gerrit: reviewer account not found"
+
+	h := newTickTestHarness(t, modes.ModeRunning, 0, rev0, []*revision.Revision{rev1})
+	h.rm.createRollErr = errors.New(uploadErr)
+	const throttled = state_machine.S_NORMAL_SAFETY_THROTTLED
+	for i := 0; i < 10 && h.roller.sm.Current() != throttled; i++ {
+		_ = h.roller.Tick(ctx)
+	}
+	require.Equal(t, throttled, h.roller.sm.Current())
+	uploads := h.rm.createRollCalls
+
+	// Further throttled ticks succeed without uploading and keep the error
+	require.NoError(t, h.roller.Tick(ctx))
+	require.Equal(t, throttled, h.roller.sm.Current())
+	require.Equal(t, uploads, h.rm.createRollCalls)
+	require.Contains(t, h.roller.status.Get().Error, uploadErr)
+
+	// A transient sync error does not hide the upload error
+	h.rm.updateErr = errors.New("fatal: The remote end hung up unexpectedly")
+	_ = h.roller.Tick(ctx)
+	require.Equal(t, throttled, h.roller.sm.Current())
+	require.Contains(t, h.roller.status.Get().Error, uploadErr)
+	h.rm.updateErr = nil
+
+	// Leaving the throttle with nothing to roll clears the error
+	require.NoError(t, h.roller.safetyThrottle.Reset(ctx))
+	h.rm.tipRev = rev0
+	h.rm.notRolledRevs = nil
+	require.NoError(t, h.roller.Tick(ctx))
+	require.Equal(t, state_machine.S_NORMAL_IDLE, h.roller.sm.Current())
+	require.Equal(t, "", h.roller.status.Get().Error)
 }

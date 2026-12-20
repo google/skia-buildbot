@@ -1073,8 +1073,17 @@ func (r *AutoRoller) Tick(ctx context.Context) error {
 		lastErrStr = lastErr.Error()
 	}
 
+	// Safety-throttled ticks succeed without uploading, so keep the error that
+	// led here (e.g. a failed CL upload) visible instead of clearing it, and do
+	// not let a transient sync error hide it until the window ends. The status
+	// is persisted, so this survives the restart after a cleanup request
+	isSafetyThrottled := curState == state_machine.S_NORMAL_SAFETY_THROTTLED ||
+		curState == state_machine.S_DRY_RUN_SAFETY_THROTTLED
+	replaceLastError := !isSafetyThrottled ||
+		(lastErr != nil && !isSyncError(lastErr))
+
 	// Update the status information.
-	if err := r.updateStatus(ctx, true, lastErrStr); err != nil {
+	if err := r.updateStatus(ctx, replaceLastError, lastErrStr); err != nil {
 		return skerr.Wrapf(err, "Failed to update status")
 	}
 	sklog.Infof("Autoroller state %s", r.sm.Current())
