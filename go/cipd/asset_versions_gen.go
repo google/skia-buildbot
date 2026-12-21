@@ -36,7 +36,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/luci/git-credential-luci/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/luci/git-credential-luci/${platform}",
-		Version: "git_revision:53b46911d24ceb1014eb7c4bb5d6fa2827ad4675",
+		Version: "git_revision:f0291f08d0099d644c36cdf1f4eb62ac5f8d00a0",
 	},
 	"infra/tools/luci/isolate/${platform}": {
 		Path:    ".",
