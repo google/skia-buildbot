@@ -21,7 +21,10 @@ import (
 
 // DoMetricsWithCleanup encapsulates the process of running a function to
 // generate on-the-fly metrics, tracking success or failure of that generation,
-// and cleaning up metrics which no longer exist.
+// and cleaning up metrics which no longer exist. Non-zero metrics that
+// disappear are reset to 0 and retained for one poll cycle before deletion so
+// Prometheus scrapes the 0 instead of keeping a stale value across its
+// lookback window.
 func DoMetricsWithCleanup(ctx context.Context, frequency time.Duration, lv metrics2.Liveness, doMetrics func(context.Context, time.Time) ([]metrics2.Int64Metric, error)) {
 	oldMetrics := map[metrics2.Int64Metric]struct{}{}
 	go util.RepeatCtx(ctx, frequency, func(ctx context.Context) {
@@ -41,9 +44,15 @@ func doMetricsWithCleanupOnce(ctx context.Context, oldMetrics map[metrics2.Int64
 	}
 	var cleanup []metrics2.Int64Metric
 	for m := range oldMetrics {
-		if _, ok := newMetricsMap[m]; !ok {
-			cleanup = append(cleanup, m)
+		if _, ok := newMetricsMap[m]; ok {
+			continue
 		}
+		if m.Get() != 0 {
+			m.Update(0)
+			newMetricsMap[m] = struct{}{}
+			continue
+		}
+		cleanup = append(cleanup, m)
 	}
 	if len(cleanup) > 0 {
 		failedDelete := []metrics2.Int64Metric{}

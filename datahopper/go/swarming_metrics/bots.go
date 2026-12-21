@@ -14,6 +14,7 @@ import (
 
 	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 	"go.skia.org/infra/go/metrics2"
+	metrics_cleanup "go.skia.org/infra/go/metrics2/cleanup"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
 	"go.skia.org/infra/go/swarming"
@@ -37,21 +38,7 @@ var ignoreBatteries = []*regexp.Regexp{
 	regexp.MustCompile("dram"),
 }
 
-var device_state_guages = []string{"too_hot", "low_battery", "available", "<none>"}
-
-// cleanupOldMetrics deletes old metrics, replace with new ones. This fixes the case where
-// bots are removed but their metrics hang around, or where dimensions
-// change resulting in duplicate metrics with the same bot ID.
-func cleanupOldMetrics(oldMetrics []metrics2.Int64Metric) []metrics2.Int64Metric {
-	failedDelete := []metrics2.Int64Metric{}
-	for _, m := range oldMetrics {
-		if err := m.Delete(); err != nil {
-			sklog.Warningf("Failed to delete metric: %s", err)
-			failedDelete = append(failedDelete, m)
-		}
-	}
-	return failedDelete
-}
+var device_state_guages = []string{"too_hot", "low_battery", "low_voltage", "available", "<none>"}
 
 // reportBotMetrics reports information about the bots in the given pool
 // to the metrics client. This includes if the bot is quarantined and
@@ -74,6 +61,9 @@ func reportBotMetrics(ctx context.Context, now time.Time, client swarmingv2.Swar
 		var os string
 		var quarantined string
 		for _, d := range bot.Dimensions {
+			if len(d.Value) == 0 {
+				continue
+			}
 			val := d.Value[len(d.Value)-1]
 			if d.Key == swarming.DIMENSION_DEVICE_OS_KEY {
 				deviceOs = val
@@ -86,6 +76,12 @@ func reportBotMetrics(ctx context.Context, now time.Time, client swarmingv2.Swar
 			} else if d.Key == swarming.DIMENSION_QUARANTINED_KEY {
 				quarantined = val
 			}
+		}
+		// Android bots omit the gpu dimension when healthy and fall back to
+		// the host's gpu="none" while quarantined. Clear "none" so the label
+		// stays stable across quarantine and recovery transitions.
+		if strings.HasPrefix(os, "Android") && gpu == "none" {
+			gpu = ""
 		}
 		tags := map[string]string{
 			"bot":                              bot.BotId,
@@ -114,7 +110,7 @@ func reportBotMetrics(ctx context.Context, now time.Time, client swarmingv2.Swar
 			// one host to one device. If that device is missing (or there are none),
 			// device_states may be length 0, otherwise it should be length 1.
 			if len(deviceStates) > 0 && util.In(deviceStates[0], device_state_guages) {
-				// Some common values include "available", "too_hot", "low_battery"
+				// Some common values include "available", "too_hot", "low_battery", "low_voltage"
 				currDeviceState = deviceStates[0]
 			}
 		}
@@ -272,31 +268,8 @@ func StartSwarmingBotMetrics(ctx context.Context, swarmingServer string, swarmin
 			"server": swarmingServer,
 			"pool":   pool,
 		})
-		oldMetrics := map[metrics2.Int64Metric]struct{}{}
-		go util.RepeatCtx(ctx, 2*time.Minute, func(ctx context.Context) {
-			newMetrics, err := reportBotMetrics(ctx, time.Now(), client, metricsClient, pool, swarmingServer)
-			if err != nil {
-				sklog.Error(err)
-				return
-			}
-			newMetricsMap := make(map[metrics2.Int64Metric]struct{}, len(newMetrics))
-			for _, m := range newMetrics {
-				newMetricsMap[m] = struct{}{}
-			}
-			var cleanup []metrics2.Int64Metric
-			for m := range oldMetrics {
-				if _, ok := newMetricsMap[m]; !ok {
-					cleanup = append(cleanup, m)
-				}
-			}
-			if len(cleanup) > 0 {
-				failedDelete := cleanupOldMetrics(cleanup)
-				for _, m := range failedDelete {
-					newMetricsMap[m] = struct{}{}
-				}
-			}
-			oldMetrics = newMetricsMap
-			lvReportBotMetrics.Reset()
+		metrics_cleanup.DoMetricsWithCleanup(ctx, 2*time.Minute, lvReportBotMetrics, func(ctx context.Context, now time.Time) ([]metrics2.Int64Metric, error) {
+			return reportBotMetrics(ctx, now, client, metricsClient, pool, swarmingServer)
 		})
 	}
 }

@@ -128,7 +128,7 @@ func TestDeadQuarantinedBotMetrics(t *testing.T) {
 
 	newMetrics, err := reportBotMetrics(ctx, now, ms, pc, MOCK_POOL, MOCK_SERVER)
 	require.NoError(t, err)
-	require.Len(t, newMetrics, 21, "3 bots * 7 metrics each = 21 expected metrics")
+	require.Len(t, newMetrics, 24, "3 bots * 8 metrics each = 24 expected metrics")
 
 	for _, e := range ex {
 		tags := map[string]string{
@@ -156,7 +156,7 @@ func TestDeadQuarantinedBotMetrics(t *testing.T) {
 		require.NoError(t, err)
 		require.Equalf(t, int64(e.lastSeenDelta), int64(actual), "Wrong last seen time for metric %s", measurementSwarmingBotsLastSeen)
 
-		toCheck := []string{"too_hot", "low_battery", "available", "<none>"}
+		toCheck := []string{"too_hot", "low_battery", "low_voltage", "available", "<none>"}
 		for _, extraTag := range toCheck {
 			tags["device_state"] = extraTag
 			actual, err = strconv.ParseFloat(metrics_util.GetRecordedMetric(t, "swarming_bots_quarantined", tags), 64)
@@ -233,7 +233,7 @@ func TestLastTaskBotMetrics(t *testing.T) {
 
 	newMetrics, err := reportBotMetrics(ctx, now, ms, pc, MOCK_POOL, MOCK_SERVER)
 	require.NoError(t, err)
-	require.Len(t, newMetrics, 7, "1 bot * 7 metrics = 7 expected metrics")
+	require.Len(t, newMetrics, 8, "1 bot * 8 metrics = 8 expected metrics")
 
 	tags := map[string]string{
 		"bot":                              "my-bot",
@@ -327,7 +327,7 @@ func TestBotTemperatureMetrics(t *testing.T) {
 
 	newMetrics, err := reportBotMetrics(ctx, now, ms, pc, MOCK_POOL, MOCK_SERVER)
 	require.NoError(t, err)
-	require.Len(t, newMetrics, 34, "24 bot metrics + 10 temp metrics = 31 expected metrics")
+	require.Len(t, newMetrics, 37, "27 bot metrics + 10 temp metrics = 37 expected metrics")
 
 	expected := map[string]float64{
 		"thermal_zone0": 28.0,
@@ -580,7 +580,7 @@ func TestMachineUptimeMetrics_AttachedDevices(t *testing.T) {
 
 	newMetrics, err := reportBotMetrics(ctx, now, ms, pc, MOCK_POOL, MOCK_SERVER)
 	require.NoError(t, err)
-	require.Len(t, newMetrics, 48, "6 machines * 8 metrics each = 48 expected metrics")
+	require.Len(t, newMetrics, 54, "6 machines * 9 metrics each = 54 expected metrics")
 
 	makeTags := func(machineID, os string) map[string]string {
 		return map[string]string{
@@ -601,4 +601,154 @@ func TestMachineUptimeMetrics_AttachedDevices(t *testing.T) {
 	require.Equal(t, "36763", metrics_util.GetRecordedMetric(t, measurementSwarmingBotsUptime, makeTags("lin-2-e505--device1", "Android")))
 	require.Equal(t, "1000", metrics_util.GetRecordedMetric(t, measurementSwarmingBotsUptime, makeTags("lin-147-e505--cros-36-e505", "ChromeOS")))
 	require.Equal(t, "7493", metrics_util.GetRecordedMetric(t, measurementSwarmingBotsUptime, makeTags("mac-723-e505", "iOS-18.2.1")))
+}
+
+func TestLowVoltageAndAndroidGpuNormalization(t *testing.T) {
+	ctx := context.Background()
+	ms := &mocks.SwarmingV2Client{}
+	defer ms.AssertExpectations(t)
+
+	now := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+
+	bots := []*apipb.BotInfo{
+		{
+			BotId:       "lin-232-e505--device2",
+			LastSeenTs:  timestamppb.New(now.Add(-time.Minute)),
+			FirstSeenTs: timestamppb.New(now.Add(-24 * time.Hour)),
+			Quarantined: true,
+			Dimensions: []*apipb.StringListPair{
+				{Key: swarming.DIMENSION_OS_KEY, Value: []string{"Android"}},
+				{Key: swarming.DIMENSION_DEVICE_TYPE_KEY, Value: []string{"herolte", "universal8890"}},
+				{Key: swarming.DIMENSION_DEVICE_OS_KEY, Value: []string{"R", "R16NW"}},
+				{Key: swarming.DIMENSION_GPU_KEY, Value: []string{"none"}},
+			},
+			State: `{"uptime": 100, "devices": {"9886674a363939524b": {"state": "low_voltage"}}}`,
+		},
+		{
+			BotId:       "skia-e-gce-100",
+			LastSeenTs:  timestamppb.New(now.Add(-time.Minute)),
+			FirstSeenTs: timestamppb.New(now.Add(-24 * time.Hour)),
+			Quarantined: false,
+			Dimensions: []*apipb.StringListPair{
+				{Key: swarming.DIMENSION_OS_KEY, Value: []string{"Linux", "Ubuntu-24.04.4"}},
+				{Key: swarming.DIMENSION_GPU_KEY, Value: []string{"none"}},
+			},
+			State: `{"uptime": 200}`,
+		},
+	}
+
+	ms.On("ListBots", testutils.AnyContext, &apipb.BotsRequest{
+		Dimensions: []*apipb.StringPair{
+			{Key: swarming.DIMENSION_POOL_KEY, Value: MOCK_POOL},
+		},
+		Limit: 1000,
+	}).Return(&apipb.BotInfoListResponse{Items: bots}, nil).Once()
+	for _, b := range bots {
+		ms.On("ListBotTasks", testutils.AnyContext, &apipb.BotTasksRequest{
+			BotId: b.BotId,
+			Limit: 1,
+			State: apipb.StateQuery_QUERY_ALL,
+		}).Return(&apipb.TaskListResponse{}, nil).Once()
+	}
+
+	pc := getPromClient()
+	cycle1Metrics, err := reportBotMetrics(ctx, now, ms, pc, MOCK_POOL, MOCK_SERVER)
+	require.NoError(t, err)
+
+	// Android bot with gpu="none" while quarantined is normalized to gpu=""
+	// and reports device_state="low_voltage"=1.
+	androidTags := map[string]string{
+		"bot":                              "lin-232-e505--device2",
+		"pool":                             MOCK_POOL,
+		"swarming":                         MOCK_SERVER,
+		swarming.DIMENSION_OS_KEY:          "Android",
+		swarming.DIMENSION_DEVICE_TYPE_KEY: "universal8890",
+		swarming.DIMENSION_DEVICE_OS_KEY:   "R16NW",
+		swarming.DIMENSION_GPU_KEY:         "",
+		swarming.DIMENSION_QUARANTINED_KEY: "",
+	}
+	for _, state := range device_state_guages {
+		tags := map[string]string{}
+		for k, v := range androidTags {
+			tags[k] = v
+		}
+		tags["device_state"] = state
+		expected := "0"
+		if state == "low_voltage" {
+			expected = "1"
+		}
+		require.Equal(t, expected, metrics_util.GetRecordedMetric(t, measurementSwarmingBotsQuarantined, tags))
+	}
+	gpuNoneTags := map[string]string{
+		"bot":                              "lin-232-e505--device2",
+		"pool":                             MOCK_POOL,
+		"swarming":                         MOCK_SERVER,
+		swarming.DIMENSION_OS_KEY:          "Android",
+		swarming.DIMENSION_DEVICE_TYPE_KEY: "universal8890",
+		swarming.DIMENSION_DEVICE_OS_KEY:   "R16NW",
+		swarming.DIMENSION_GPU_KEY:         "none",
+		swarming.DIMENSION_QUARANTINED_KEY: "",
+		"device_state":                     "low_voltage",
+	}
+	require.False(t, pc.Int64MetricExists(measurementSwarmingBotsQuarantined, gpuNoneTags))
+
+	// Non-Android bot keeps gpu="none".
+	linuxTags := map[string]string{
+		"bot":                              "skia-e-gce-100",
+		"pool":                             MOCK_POOL,
+		"swarming":                         MOCK_SERVER,
+		swarming.DIMENSION_OS_KEY:          "Ubuntu-24.04.4",
+		swarming.DIMENSION_DEVICE_TYPE_KEY: "",
+		swarming.DIMENSION_DEVICE_OS_KEY:   "",
+		swarming.DIMENSION_GPU_KEY:         "none",
+		swarming.DIMENSION_QUARANTINED_KEY: "",
+	}
+	require.Equal(t, "200", metrics_util.GetRecordedMetric(t, measurementSwarmingBotsUptime, linuxTags))
+
+	// On recovery, the Android bot drops the gpu dimension and transitions to
+	// available/unquarantined. Because gpu stayed "", the exact same series is
+	// updated in place to 0 without leaving stale series behind.
+	lowVoltageTags := map[string]string{}
+	for k, v := range androidTags {
+		lowVoltageTags[k] = v
+	}
+	lowVoltageTags["device_state"] = "low_voltage"
+	lowVoltageMetric := pc.GetInt64Metric(measurementSwarmingBotsQuarantined, lowVoltageTags)
+	require.Contains(t, cycle1Metrics, lowVoltageMetric)
+
+	recovered := []*apipb.BotInfo{
+		{
+			BotId:       "lin-232-e505--device2",
+			LastSeenTs:  timestamppb.New(now.Add(-time.Minute)),
+			FirstSeenTs: timestamppb.New(now.Add(-24 * time.Hour)),
+			Quarantined: false,
+			Dimensions: []*apipb.StringListPair{
+				{Key: swarming.DIMENSION_OS_KEY, Value: []string{"Android"}},
+				{Key: swarming.DIMENSION_DEVICE_TYPE_KEY, Value: []string{"herolte", "universal8890"}},
+				{Key: swarming.DIMENSION_DEVICE_OS_KEY, Value: []string{"R", "R16NW"}},
+			},
+			State: `{"uptime": 120, "devices": {"9886674a363939524b": {"state": "available"}}}`,
+		},
+		bots[1],
+	}
+	ms.On("ListBots", testutils.AnyContext, &apipb.BotsRequest{
+		Dimensions: []*apipb.StringPair{
+			{Key: swarming.DIMENSION_POOL_KEY, Value: MOCK_POOL},
+		},
+		Limit: 1000,
+	}).Return(&apipb.BotInfoListResponse{Items: recovered}, nil).Once()
+	for _, b := range recovered {
+		ms.On("ListBotTasks", testutils.AnyContext, &apipb.BotTasksRequest{
+			BotId: b.BotId,
+			Limit: 1,
+			State: apipb.StateQuery_QUERY_ALL,
+		}).Return(&apipb.TaskListResponse{}, nil).Once()
+	}
+
+	cycle2Metrics, err := reportBotMetrics(ctx, now.Add(2*time.Minute), ms, pc, MOCK_POOL, MOCK_SERVER)
+	require.NoError(t, err)
+	require.Len(t, cycle2Metrics, len(cycle1Metrics))
+	require.Contains(t, cycle2Metrics, lowVoltageMetric)
+	require.Equal(t, "0", metrics_util.GetRecordedMetric(t, measurementSwarmingBotsQuarantined, lowVoltageTags))
+	require.False(t, pc.Int64MetricExists(measurementSwarmingBotsQuarantined, gpuNoneTags))
 }
