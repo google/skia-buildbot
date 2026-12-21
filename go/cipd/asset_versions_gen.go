@@ -51,7 +51,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/luci/lucicfg/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/luci/lucicfg/${platform}",
-		Version: "git_revision:6c133b1c135dd1e818c2daffa36916c9445e1176",
+		Version: "git_revision:0983e3e5495985ba112c92e53c70220e4fdaab18",
 	},
 	"infra/tools/luci/swarming/${platform}": {
 		Path:    ".",
