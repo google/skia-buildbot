@@ -2,7 +2,7 @@ use_relative_paths = True
 
 deps = {
   'depot_tools': {
-    'url': 'https://chromium.googlesource.com/chromium/tools/depot_tools.git@723a97797a68172b0649cc242017c446876f9741',
+    'url': 'https://chromium.googlesource.com/chromium/tools/depot_tools.git@9c3cbc719d934c8f248ad21103c06abf6997404f',
     'condition': 'False',
   },
 }
