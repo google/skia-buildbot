@@ -77,72 +77,72 @@
         "links": [
             {
                 "text": "Mac M3 (go/cbb-mac or go/cbb-mac-m3)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=734af8a7b2b3ac5357d8b3f1edccadeb&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=734af8a7b2b3ac5357d8b3f1edccadeb&splitByKeys=benchmark",
                 "description": "CBB results on Mac M3 Pro"
             },
             {
                 "text": "Mac M4 (go/cbb-mac-m4)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=77516ea5ecb61920085a3bc36bed6ca4&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=77516ea5ecb61920085a3bc36bed6ca4&splitByKeys=benchmark",
                 "description": "CBB results on Mac M4 Mini"
             },
             {
                 "text": "Mac M5 (go/cbb-mac-m5)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=0c609ef4fdee51b42a8a023b41779635&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=0c609ef4fdee51b42a8a023b41779635&splitByKeys=benchmark",
                 "description": "CBB results on Mac M5 Pro"
             },
             {
                 "text": "Windows Victus (go/cbb-win)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=6f8219f904ec038dc053b4eb8235625c&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=6f8219f904ec038dc053b4eb8235625c&splitByKeys=benchmark",
                 "description": "CBB results on Windows Victus (Intel CPU)"
             },
             {
                 "text": "Windows Dell Pro 16 (go/cbb-win-dell16)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=8433d22a5dce36187acaecf065d199b9&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=8433d22a5dce36187acaecf065d199b9&splitByKeys=benchmark",
                 "description": "CBB results on Windows Dell Pro 16 (Intel CPU)"
             },
             {
                 "text": "Windows ARM64 (go/cbb-win-arm)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=fb55617bcb42fb3727c46574389450ac&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=fb55617bcb42fb3727c46574389450ac&splitByKeys=benchmark",
                 "description": "CBB results on Windows (ARM64 CPU)"
             },
             {
                 "text": "Pixel Tablet (go/cbb-tangor)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=35&shortcut=add89a0b363e5b55fefee9d1deb614b4&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=35&shortcut=add89a0b363e5b55fefee9d1deb614b4&splitByKeys=benchmark",
                 "description": "CBB results on Pixel Tablet (Tangor)"
             },
             {
                 "text": "Pixel 10 (go/cbb-pixel10)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=35&shortcut=7118857dadc8a6de3e0856b37b94efc8&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=35&shortcut=7118857dadc8a6de3e0856b37b94efc8&splitByKeys=benchmark",
                 "description": "CBB results on Pixel 10"
             },
             {
                 "text": "Speedometer3 (go/cbb-sp3)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=873aa32de03e137e4a28ea98d0def4fb&splitByKeys=bot",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=873aa32de03e137e4a28ea98d0def4fb&splitByKeys=bot",
                 "description": "CBB Speedometer3 results"
             },
             {
                 "text": "JetStream2 (go/cbb-js2)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=14b1ae0cbe39ffe76d105ad7793d42f9&splitByKeys=bot",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=14b1ae0cbe39ffe76d105ad7793d42f9&splitByKeys=bot",
                 "description": "CBB JetStream2 results"
             },
             {
                 "text": "JetStream3 (go/cbb-js3)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=0eccfe113b5a6196f341200cafefc8c1&splitByKeys=bot",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=0eccfe113b5a6196f341200cafefc8c1&splitByKeys=bot",
                 "description": "CBB JetStream3 results"
             },
             {
                 "text": "MotionMark (go/cbb-mm)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=611321b5ea89f15a525d4c6a7571c681&splitByKeys=bot",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=611321b5ea89f15a525d4c6a7571c681&splitByKeys=bot",
                 "description": "CBB MotionMark results"
             },
             {
                 "text": "Loadline 2 (go/cbb-ll)",
-                "href": "https://chrome-perf.corp.goog/m/?begin=1752000000&end=1798761600&numCommits=20&shortcut=84ec45803be2ac833b6724c19e4c9110&splitByKeys=bot",
+                "href": "https://chrome-perf.corp.goog/m/?numCommits=20&shortcut=84ec45803be2ac833b6724c19e4c9110&splitByKeys=bot",
                 "description": "CBB Loadline 2 results (Android only)"
             },
             {
                 "text": "Overall results (go/cbb-all)",
-                "href": "https://chrome-perf.corp.goog/m?begin=1752000000&end=1798761600&numCommits=50&shortcut=ba1b3f782202c1de938ead07b9909cbd&splitByKeys=benchmark",
+                "href": "https://chrome-perf.corp.goog/m?numCommits=50&shortcut=ba1b3f782202c1de938ead07b9909cbd&splitByKeys=benchmark",
                 "description": "CBB results for all benchmarks and platforms"
             }
         ]
