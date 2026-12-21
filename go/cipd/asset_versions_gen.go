@@ -126,6 +126,6 @@ var PACKAGES = map[string]*Package{
 	"skia/tools/presubmit/${platform}": {
 		Path:    ".",
 		Name:    "skia/tools/presubmit/${platform}",
-		Version: "git_revision:5fd64cde2a213f6cab946f50d9e2456f1fe4c83f",
+		Version: "git_revision:bf6683824897a49deaf8d670a3f026c2ce119836",
 	},
 }
