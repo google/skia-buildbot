@@ -171,16 +171,6 @@ sourceindex.api            300  IN AAAA 2600:1901:0:f175::10
 staging.sourceindex.api    300  IN AAAA 2600:1901:0:670e::10
 *.staging.sourceindex.api  300  IN AAAA 2600:1901:0:670e::10
 
-;;; LUCI Teams.
-;;; Production hosted in GCP Project luci-teams.
-;;; Staging hosted in GCP Project luci-teams-dev.
-teams.api                  300  IN A 34.117.98.141
-staging.teams.api          300  IN A 35.190.79.93
-*.staging.teams.api        300  IN A 35.190.79.93
-teams.api                  300  IN AAAA 2600:1901:0:218a::10
-staging.teams.api          300  IN AAAA 2600:1901:0:68c1::10
-*.staging.teams.api        300  IN AAAA 2600:1901:0:68c1::10
-
 ;;; LUCI Tree Status.
 ;;; Production hosted in GCP Project luci-tree-status.
 ;;; Staging hosted in GCP Project luci-tree-status-dev.
@@ -241,12 +231,6 @@ _acme-challenge.sourceindex.api          3600  IN CNAME (
     33f244cb-7681-4c68-8cf0-c08f48f8572d.9.authorize.certificatemanager.goog. )
 _acme-challenge.staging.sourceindex.api  3600  IN CNAME (
     41dffe04-7a9a-4e69-b7d2-e98e0c850812.13.authorize.certificatemanager.goog. )
-
-;;; LUCI Teams.
-_acme-challenge.teams.api                3600  IN CNAME (
-    72f19f8f-83bc-4246-8b00-239bc89f332e.11.authorize.certificatemanager.goog. )
-_acme-challenge.staging.teams.api        3600  IN CNAME (
-    008420fd-336b-4400-badc-b67880d1511d.2.authorize.certificatemanager.goog. )
 
 ;;; LUCI Tree Status.
 _acme-challenge.treestatus.api           3600  IN CNAME (
