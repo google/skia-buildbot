@@ -208,3 +208,25 @@ My-Footer: BlahBlah
 My-Other-Footer: Blah
 `, msg)
 }
+
+// TestCommitSubjectLooksLikeRoll verifies roll and roll-revert subject matching
+func TestCommitSubjectLooksLikeRoll(t *testing.T) {
+	tests := []struct {
+		subject    string
+		wantRoll   bool
+		wantRevert bool
+	}{
+		{subject: "Roll Skia from aaa to bbb (2 revisions)", wantRoll: true},
+		{subject: "Manual roll Skia from aaa to bbb", wantRoll: true},
+		{subject: `Revert "Roll Skia from aaa to bbb"`, wantRevert: true},
+		{subject: `Revert "Manual roll Skia from aaa to bbb"`, wantRevert: true},
+		{subject: `Revert "Update OWNERS"`, wantRoll: false, wantRevert: false},
+		{subject: "Update OWNERS", wantRoll: false, wantRevert: false},
+	}
+	for _, tc := range tests {
+		require.Equal(t, tc.wantRoll, CommitSubjectLooksLikeRoll(tc.subject), tc.subject)
+		require.Equal(
+			t, tc.wantRevert, CommitSubjectLooksLikeRollRevert(tc.subject), tc.subject,
+		)
+	}
+}

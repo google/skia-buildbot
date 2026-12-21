@@ -14,6 +14,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//autoroll/go/codereview",
+        "//autoroll/go/commit_msg",
         "//autoroll/go/config",
         "//autoroll/go/repo_manager/child",
         "//autoroll/go/repo_manager/child/revision_filter",

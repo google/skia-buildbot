@@ -463,3 +463,19 @@ blah`,
 	}
 	return a, c, []*revision.Revision{c, b}, []string{"reviewer@google.com"}, []string{"contact@google.com"}, false, ""
 }
+
+// CommitSubjectLooksLikeRoll reports whether a commit subject matches the
+// standard autoroll subject format ("Roll ..." or "Manual roll ...")
+func CommitSubjectLooksLikeRoll(subject string) bool {
+	return strings.HasPrefix(subject, "Roll ") || strings.HasPrefix(subject, "Manual roll ")
+}
+
+// CommitSubjectLooksLikeRollRevert reports whether a commit subject is a
+// revert of a roll commit (Revert "Roll ..." or Revert "Manual roll ...")
+func CommitSubjectLooksLikeRollRevert(subject string) bool {
+	const revertPrefix = `Revert "`
+	if !strings.HasPrefix(subject, revertPrefix) {
+		return false
+	}
+	return CommitSubjectLooksLikeRoll(strings.TrimPrefix(subject, revertPrefix))
+}

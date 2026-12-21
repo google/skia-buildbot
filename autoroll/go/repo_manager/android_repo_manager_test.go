@@ -263,3 +263,101 @@ func TestAndroidRepoManager_GetNotSubmittedReason(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, notSubmittedReason)
 }
+
+// TestAndroidRepoManager_CreateNewRoll_MergeConflict verifies that merge
+// conflicts surface recent first-parent roll reverts on the Android branch
+func TestAndroidRepoManager_CreateNewRoll_MergeConflict(t *testing.T) {
+	tests := []struct {
+		name           string
+		firstParentLog string
+		wantRevertHint bool
+		wantRevertLine string
+	}{
+		{
+			name: "with recent roll revert",
+			firstParentLog: "aaa1111 Roll Skia from 111 to 222\n" +
+				"bbb2222 Revert \"Roll Skia from 000 to 111\"\n",
+			wantRevertHint: true,
+			wantRevertLine: `bbb2222 Revert "Roll Skia from 000 to 111"`,
+		},
+		{
+			name: "with recent manual roll revert",
+			firstParentLog: "aaa1111 Roll Skia from 111 to 222\n" +
+				"bbb2222 Revert \"Manual roll Skia from 000 to 111\"\n",
+			wantRevertHint: true,
+			wantRevertLine: `bbb2222 Revert "Manual roll Skia from 000 to 111"`,
+		},
+		{
+			name: "without roll revert",
+			firstParentLog: "aaa1111 Roll Skia from 111 to 222\n" +
+				"bbb2222 Update OWNERS\n",
+			wantRevertHint: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			wd, err := os.MkdirTemp("", "")
+			require.NoError(t, err)
+			defer testutils.RemoveAll(t, wd)
+
+			mockRun := exec.CommandCollector{}
+			mockRun.SetDelegateRun(func(ctx context.Context, cmd *exec.Command) error {
+				if err := git_common.MocksForFindGit(ctx, cmd); err != nil {
+					return err
+				}
+				if strings.HasSuffix(cmd.Name, "/git") && len(cmd.Args) > 0 {
+					switch cmd.Args[0] {
+					case "merge":
+						if len(cmd.Args) > 1 && cmd.Args[1] == "--abort" {
+							return nil
+						}
+						return fmt.Errorf("merge conflict in DEPS")
+					case "diff":
+						_, err := cmd.CombinedOutput.Write([]byte("DEPS\n"))
+						return err
+					case "log":
+						require.Contains(t, cmd.Args, "--first-parent")
+						_, err := cmd.CombinedOutput.Write(
+							[]byte(tc.firstParentLog),
+						)
+						return err
+					}
+				}
+				return nil
+			})
+			fakeGit := func() (string, error) {
+				return "/fake/path/to/git", nil
+			}
+			ctx := git_common.WithGitFinder(context.Background(), fakeGit)
+			ctx = exec.NewContext(ctx, mockRun.Run)
+
+			g := &mocks.GerritInterface{}
+			g.On("GetUserEmail", testutils.AnyContext).Return("sa", nil)
+			g.On("GetRepoUrl").Return(androidCfg().ParentRepoUrl)
+			g.On("Config").Return(gerrit.ConfigAndroid)
+			mockGerrit, _ := androidGerrit(t, g)
+			rm, err := NewAndroidRepoManager(
+				ctx, androidCfg(), wd, "fake.server.com", "sa",
+				nil, mockGerrit, true, true,
+			)
+			require.NoError(t, err)
+
+			from := &revision.Revision{Id: androidChildCommits[1]}
+			to := &revision.Revision{Id: androidChildCommits[0]}
+			rolling := []*revision.Revision{to}
+			_, err = rm.CreateNewRoll(
+				ctx, from, to, rolling, androidEmails,
+				false, false, fakeCommitMsg,
+			)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "Conflicts in DEPS")
+			if tc.wantRevertHint {
+				require.Contains(t, err.Error(), "Recent roll revert(s) on main")
+				require.Contains(t, err.Error(), tc.wantRevertLine)
+			} else {
+				require.NotContains(t, err.Error(), "Recent roll revert(s)")
+			}
+		})
+	}
+}

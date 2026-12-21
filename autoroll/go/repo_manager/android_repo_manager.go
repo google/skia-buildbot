@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.skia.org/infra/autoroll/go/codereview"
+	"go.skia.org/infra/autoroll/go/commit_msg"
 	"go.skia.org/infra/autoroll/go/config"
 	"go.skia.org/infra/autoroll/go/repo_manager/common/gerrit_common"
 	"go.skia.org/infra/autoroll/go/repo_manager/common/git_common"
@@ -467,6 +468,17 @@ func (r *androidRepoManager) CreateNewRoll(ctx context.Context, from *revision.R
 			}
 			if !ignoreConflict {
 				util.LogErr(r.abortMerge(ctx))
+				if reverts := r.recentAndroidRollReverts(ctx); reverts != "" {
+					conflicts := strings.TrimSpace(conflictsOutput)
+					const tmpl = "failed to roll to %s. Conflicts in %s. " +
+						"Recent roll revert(s) on %s " +
+						"(likely reverted roll wedge; " +
+						"needs manual conflict resolution): %s: %s"
+					return 0, skerr.Wrapf(
+						mergeErr, tmpl, to, conflicts,
+						r.parentBranch, reverts, mergeErr,
+					)
+				}
 				return 0, skerr.Wrapf(mergeErr, "failed to roll to %s. Conflicts in %s: %s", to, conflictsOutput, mergeErr)
 			}
 		}
@@ -676,6 +688,32 @@ func (r *androidRepoManager) GetNotSubmittedReason(ctx context.Context, rev *rev
 		return "", skerr.Wrap(err)
 	}
 	return git_common.GetNotSubmittedReason(ctx, gitilesRepo, rev.Id, r.childBranch)
+}
+
+// recentRollRevertScanDepth bounds the first-parent log scan (~1 week of
+// Android roll merges at ~6-9 rolls/day); we cannot stop at the first roll
+// commit because a later roll can land after a revert before conflicts start
+const recentRollRevertScanDepth = "50"
+
+// recentAndroidRollReverts inspects recent first-parent commits on the Android
+// branch for reverted rolls, which can leave upstream commits missing on
+// Android while still in merge-base history and wedge subsequent merges
+func (r *androidRepoManager) recentAndroidRollReverts(ctx context.Context) string {
+	out, err := r.childRepo.Git(
+		ctx, "log", "-n", recentRollRevertScanDepth, "--first-parent", "--format=%h %s",
+	)
+	if err != nil {
+		return ""
+	}
+	var reverts []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		_, subject, ok := strings.Cut(line, " ")
+		if ok && commit_msg.CommitSubjectLooksLikeRollRevert(subject) {
+			reverts = append(reverts, line)
+		}
+	}
+	return strings.Join(reverts, "; ")
 }
 
 // assert that androidRepoManager implements RepoManager.
