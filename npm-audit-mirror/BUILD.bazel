@@ -45,6 +45,13 @@ node_module_tar(
 )
 
 node_module_tar(
+    name = "npm_semver_tar",
+    mode = "a+rx",
+    package = "verdaccio/node_modules/semver",
+    package_dir = "/usr/local/lib/node_modules/npm/node_modules/semver",
+)
+
+node_module_tar(
     name = "npm_postcss_selector_parser_tar",
     mode = "a+rx",
     package = "postcss-selector-parser",
@@ -83,6 +90,7 @@ skia_app_container(
         ":npm_glob_tar",
         ":npm_minimatch_tar",
         ":npm_tar_tar",
+        ":npm_semver_tar",
         ":npm_postcss_selector_parser_tar",
         ":npm_ip_address_tar",
         ":verdaccio_symlink",
