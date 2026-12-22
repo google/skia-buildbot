@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "cd_metrics",
@@ -26,5 +27,18 @@ go_library(
         "@io_k8s_api//core/v1:core",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "cd_metrics_test",
+    srcs = ["cd_metrics_test.go"],
+    embed = [":cd_metrics"],
+    deps = [
+        "//go/louhi",
+        "//go/louhi/mocks",
+        "//go/now",
+        "//go/testutils",
+        "@com_github_stretchr_testify//require",
     ],
 )

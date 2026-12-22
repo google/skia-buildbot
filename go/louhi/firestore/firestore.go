@@ -7,31 +7,35 @@ package firestore
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/datastore"
 	fs "cloud.google.com/go/firestore"
 	"golang.org/x/oauth2/google"
-	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"go.skia.org/infra/go/firestore"
 	"go.skia.org/infra/go/louhi"
 	"go.skia.org/infra/go/skerr"
-	"go.skia.org/infra/go/sklog"
 )
 
 const (
-	collectionExecutions = "executions"
-	collectionFlows      = "flows"
-	defaultAttempts      = 3
-	defaultTimeout       = 10 * time.Second
+	collectionFlowExecutions = "flow_executions"
+	defaultAttempts          = 3
+	defaultTimeout           = 10 * time.Second
+	// queryMultiTimeout must exceed firestore.MAX_ITER_TIME (50s) so IterDocs
+	// can pause and resume cleanly across large scans.
+	queryMultiTimeout = 60 * time.Second
 )
 
 // FirestoreDB is a louhi.DB implementation backed by Firestore.
 type FirestoreDB struct {
-	client *firestore.Client
-	flows  *fs.CollectionRef
+	client     *firestore.Client
+	executions *fs.CollectionRef
 }
 
 // NewDB returns a louhi.DB implementation backed by Firestore.
@@ -50,89 +54,137 @@ func NewDB(ctx context.Context, project, app, instance string) (*FirestoreDB, er
 // newDBWithClient returns a FirestoreDB instance which uses the given Client.
 func newDBWithClient(ctx context.Context, client *firestore.Client) *FirestoreDB {
 	return &FirestoreDB{
-		client: client,
-		flows:  client.Collection(collectionFlows),
+		client:     client,
+		executions: client.Collection(collectionFlowExecutions),
 	}
+}
+
+func (db *FirestoreDB) docRef(id string) (*fs.DocumentRef, error) {
+	if id == "" {
+		return nil, skerr.Fmt("ID is required.")
+	}
+	if id == "." || id == ".." || strings.Contains(id, "/") {
+		return nil, skerr.Fmt("invalid ID %q", id)
+	}
+	return db.executions.Doc(id), nil
 }
 
 // PutFlowExecution implements DB.
 func (db *FirestoreDB) PutFlowExecution(ctx context.Context, flow *louhi.FlowExecution) error {
-	if flow.ID == "" {
-		return skerr.Fmt("ID is required.")
+	ref, err := db.docRef(flow.ID)
+	if err != nil {
+		return err
 	}
-	if flow.FlowID == "" {
-		return skerr.Fmt("FlowUniqueKey is required.")
-	}
-	ref := db.flows.Doc(flow.FlowID).Collection(collectionExecutions).Doc(flow.ID)
-	if _, err := ref.Set(ctx, flow); err != nil {
+	if _, err := db.client.Set(ctx, ref, flow, defaultAttempts, defaultTimeout); err != nil {
 		return skerr.Wrapf(err, "failed to set flow")
+	}
+	return nil
+}
+
+// DeleteFlowExecution implements DB.
+func (db *FirestoreDB) DeleteFlowExecution(ctx context.Context, id string) error {
+	ref, err := db.docRef(id)
+	if err != nil {
+		return err
+	}
+	if _, err := db.client.Delete(ctx, ref, defaultAttempts, defaultTimeout); err != nil {
+		return skerr.Wrapf(err, "failed to delete flow")
 	}
 	return nil
 }
 
 // GetFlowExecution implements DB.
 func (db *FirestoreDB) GetFlowExecution(ctx context.Context, id string) (*louhi.FlowExecution, error) {
-	docs, err := db.client.CollectionGroup(collectionExecutions).Where("ID", "==", id).Documents(ctx).GetAll()
+	ref, err := db.docRef(id)
+	if err != nil {
+		return nil, nil
+	}
+	doc, err := db.client.Get(ctx, ref, defaultAttempts, defaultTimeout)
+	if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, skerr.Wrap(err)
 	}
-	if len(docs) == 0 {
-		return nil, nil
-	}
-	if len(docs) > 1 {
-		return nil, skerr.Fmt("Found multiple flow executions with ID %s", id)
-	}
 	var rv louhi.FlowExecution
-	if err := docs[0].DataTo(&rv); err != nil {
+	if err := doc.DataTo(&rv); err != nil {
 		return nil, skerr.Wrapf(err, "failed to decode flow from DB")
 	}
 	return &rv, nil
 }
 
-// GetLatestFlowExecutions implements DB.
-func (db *FirestoreDB) GetLatestFlowExecutions(ctx context.Context) (map[string]*louhi.FlowExecution, error) {
-	// Iterate over all known flows.
-	flowIter := db.flows.DocumentRefs(ctx)
-	rv := map[string]*louhi.FlowExecution{}
-	for {
-		doc, err := flowIter.Next()
-		if err == iterator.Done {
-			break
-		} else if err != nil {
-			return nil, skerr.Wrapf(err, "failed to search FlowExecutions")
+// GetFlowExecutionByLouhiID implements DB.
+func (db *FirestoreDB) GetFlowExecutionByLouhiID(ctx context.Context, louhiExecutionID string) (*louhi.FlowExecution, error) {
+	if louhiExecutionID == "" {
+		return nil, nil
+	}
+	q := db.executions.Where("LouhiExecutionID", "==", louhiExecutionID).Limit(2)
+	var matched []*fs.DocumentSnapshot
+	if err := db.client.IterDocs(ctx, "GetFlowExecutionByLouhiID", louhiExecutionID, q, defaultAttempts, defaultTimeout, func(doc *fs.DocumentSnapshot) error {
+		matched = append(matched, doc)
+		return nil
+	}); err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	if len(matched) == 0 {
+		return nil, nil
+	}
+	if len(matched) > 1 {
+		return nil, skerr.Fmt("Found multiple flow executions with LouhiExecutionID %s", louhiExecutionID)
+	}
+	var rv louhi.FlowExecution
+	if err := matched[0].DataTo(&rv); err != nil {
+		return nil, skerr.Wrapf(err, "failed to decode flow from DB")
+	}
+	return &rv, nil
+}
+
+// GetRecentFlowExecutions implements DB.
+func (db *FirestoreDB) GetRecentFlowExecutions(ctx context.Context, since time.Time, limitPerFlow int, finishedOnly bool) (map[string][]*louhi.FlowExecution, error) {
+	if limitPerFlow <= 0 {
+		return nil, skerr.Fmt("limitPerFlow must be positive, got %d", limitPerFlow)
+	}
+	q := db.executions.Query
+	if !since.IsZero() {
+		q = q.Where("CreatedAt", ">=", since)
+	}
+	q = q.OrderBy("CreatedAt", fs.Desc)
+
+	rv := map[string][]*louhi.FlowExecution{}
+	seenIDs := map[string]struct{}{}
+	if err := db.client.IterDocs(ctx, "GetRecentFlowExecutions", "", q, defaultAttempts, queryMultiTimeout, func(doc *fs.DocumentSnapshot) error {
+		fe := new(louhi.FlowExecution)
+		if err := doc.DataTo(fe); err != nil {
+			return skerr.Wrap(err)
 		}
-		// Iterate over the executions of this flow in most-recent-first order
-		// until we find one which has finished.
-		execIter := doc.Collection(collectionExecutions).OrderBy("CreatedAt", fs.Desc).Documents(ctx)
-		defer execIter.Stop()
-		var fe *louhi.FlowExecution
-		for {
-			doc, err := execIter.Next()
-			if err == iterator.Done {
-				break
-			} else if err != nil {
-				return nil, skerr.Wrapf(err, "failed to search FlowExecutions")
-			}
-			fe = new(louhi.FlowExecution)
-			if err := doc.DataTo(fe); err != nil {
-				return nil, skerr.Wrap(err)
-			}
-			if fe.Finished() {
-				break
-			}
+		if fe.FlowName == "" {
+			return nil
 		}
-		if !fe.Finished() {
-			// This indicates that there are no executions of this flow which
-			// have finished. Just move on.
-			continue
+		if finishedOnly && !fe.Finished() {
+			return nil
 		}
-		// The DB stores flows by unique ID, not name, and the ID may change
-		// as the flow is edited, so we should deduplicate by name.
-		if prev, ok := rv[fe.FlowName]; !ok || prev.CreatedAt.Before(fe.CreatedAt) {
-			if ok && prev.CreatedAt.Before(fe.CreatedAt) {
-				sklog.Infof("Throwing away old flow result for %q (%s) created at %s in favor of new flow created at %s", prev.FlowName, prev.FlowID, prev.CreatedAt, fe.CreatedAt)
+		if _, seen := seenIDs[doc.Ref.ID]; seen {
+			return nil
+		}
+		execs := rv[fe.FlowName]
+		if len(execs) >= limitPerFlow && fe.CreatedAt.Before(execs[limitPerFlow-1].CreatedAt) {
+			return nil
+		}
+		seenIDs[doc.Ref.ID] = struct{}{}
+		rv[fe.FlowName] = append(execs, fe)
+		return nil
+	}); err != nil {
+		return nil, skerr.Wrapf(err, "failed to search FlowExecutions")
+	}
+	for flowName, execs := range rv {
+		sort.Slice(execs, func(i, j int) bool {
+			if !execs[i].CreatedAt.Equal(execs[j].CreatedAt) {
+				return execs[i].CreatedAt.After(execs[j].CreatedAt)
 			}
-			rv[fe.FlowName] = fe
+			return execs[i].ID < execs[j].ID
+		})
+		if len(execs) > limitPerFlow {
+			rv[flowName] = execs[:limitPerFlow]
 		}
 	}
 	return rv, nil

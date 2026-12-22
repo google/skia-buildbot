@@ -62,6 +62,13 @@ const (
 	// flowExpiration indicates when we'll stop recording metrics for a given
 	// flow.
 	flowExpiration = 21 * 24 * time.Hour
+
+	// louhiFullResyncInterval controls how often we re-read the full
+	// flowExpiration window from Firestore rather than querying incrementally
+	// since lastPoll - overlapDuration. Because incremental polls filter by
+	// CreatedAt, a manual retry of a flow created more than overlapDuration ago
+	// is picked up on the next full resync.
+	louhiFullResyncInterval = 6 * time.Hour
 )
 
 var (
@@ -600,22 +607,19 @@ func Start(ctx context.Context, imageNames []string, btConf *bt_gitstore.BTConfi
 		return skerr.Wrapf(err, "failed to initiate Louhi pub/sub listener")
 	}
 	lvFlowResults := metrics2.NewLiveness("last_successful_louhi_flow_metrics")
+	flowCache := newLouhiFlowCache()
 	go util.RepeatCtx(ctx, time.Minute, func(ctx context.Context) {
-		expirationCutoff := now.Now(ctx).Add(-flowExpiration)
-		latestFlowExecs, err := db.GetLatestFlowExecutions(ctx)
+		latestFlowExecs, err := flowCache.update(ctx, db)
 		if err != nil {
 			sklog.Errorf("Failed to get latest flow executions: %s", err)
 			return
 		}
 		for flowName, flow := range latestFlowExecs {
-			if flow.FinishedAt.Before(expirationCutoff) {
-				continue
-			}
 			result := int64(1)
 			if flow.Result == louhi.FlowResultFailure {
 				result = 0
 			}
-			sklog.Infof("Flow %q has success == %d at %s (flows/%s/executions/%s)", flowName, result, flow.CreatedAt, flow.FlowID, flow.ID)
+			sklog.Infof("Flow %q has success == %d at %s (flow_executions/%s)", flowName, result, flow.CreatedAt, flow.ID)
 			metrics2.GetInt64Metric(louhiFlowSuccessMetric, map[string]string{
 				"flow_name":     flowName,
 				"flow_id":       flow.FlowID,
@@ -626,6 +630,68 @@ func Start(ctx context.Context, imageNames []string, btConf *bt_gitstore.BTConfi
 	})
 
 	return nil
+}
+
+// louhiFlowCache maintains the latest non-expired finished execution per Louhi
+// flow, seeding from the full flowExpiration window on startup and every
+// louhiFullResyncInterval while polling incrementally in between.
+type louhiFlowCache struct {
+	latest         map[string]*louhi.FlowExecution
+	lastPoll       time.Time
+	lastFullResync time.Time
+}
+
+func newLouhiFlowCache() *louhiFlowCache {
+	return &louhiFlowCache{
+		latest: map[string]*louhi.FlowExecution{},
+	}
+}
+
+func (c *louhiFlowCache) update(ctx context.Context, db louhi.DB) (map[string]*louhi.FlowExecution, error) {
+	pollStart := now.Now(ctx)
+	expirationCutoff := pollStart.Add(-flowExpiration)
+	fullResync := c.lastPoll.IsZero() || pollStart.Sub(c.lastFullResync) >= louhiFullResyncInterval
+	var since time.Time
+	if fullResync {
+		since = expirationCutoff.Add(-overlapDuration)
+	} else {
+		since = c.lastPoll.Add(-overlapDuration)
+	}
+
+	execsByFlow, err := db.GetRecentFlowExecutions(ctx, since, 1, true)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+
+	if fullResync {
+		next := make(map[string]*louhi.FlowExecution, len(execsByFlow))
+		for flowName, execs := range execsByFlow {
+			if len(execs) == 0 || execs[0].FinishedAt.Before(expirationCutoff) {
+				continue
+			}
+			next[flowName] = execs[0]
+		}
+		c.latest = next
+		c.lastFullResync = pollStart
+	} else {
+		for flowName, execs := range execsByFlow {
+			if len(execs) == 0 {
+				continue
+			}
+			flow := execs[0]
+			prev, ok := c.latest[flowName]
+			if !ok || flow.CreatedAt.After(prev.CreatedAt) || (flow.CreatedAt.Equal(prev.CreatedAt) && (flow.ID == prev.ID || flow.ID < prev.ID)) {
+				c.latest[flowName] = flow
+			}
+		}
+		for flowName, flow := range c.latest {
+			if flow.FinishedAt.Before(expirationCutoff) {
+				delete(c.latest, flowName)
+			}
+		}
+	}
+	c.lastPoll = pollStart
+	return c.latest, nil
 }
 
 // fmtStream returns the name of an event stream given a repo URL and image name.

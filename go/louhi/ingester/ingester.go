@@ -8,6 +8,7 @@ package ingester
 import (
 	"context"
 	"sort"
+	"sync"
 	"time"
 
 	"go.skia.org/infra/go/gerrit"
@@ -24,33 +25,38 @@ import (
 func NotificationToFlowExecution(ctx context.Context, n *louhi.Notification, ts time.Time) *louhi.FlowExecution {
 	var result louhi.FlowResult
 	var finishedAt time.Time
-	if n.EventAction == louhi.EventAction_FAILED {
-		result = louhi.FlowResultFailure
-		finishedAt = ts
-	} else if n.EventAction == louhi.EventAction_FINISHED {
-		// Note: from casual observation it seems to be the case that we do not
-		// receive both a FINISHED and a FAILED notification when a flow fails.
-		// If we determine that to be incorrect, we'll need to change some logic
-		// around to ensure that we get the correct result for the flow.
-		result = louhi.FlowResultSuccess
-		finishedAt = ts
+	if n.EventSource == louhi.EventSource_PIPELINE {
+		if n.EventAction == louhi.EventAction_FAILED {
+			result = louhi.FlowResultFailure
+			finishedAt = ts
+		} else if n.EventAction == louhi.EventAction_FINISHED {
+			// Note: from casual observation it seems to be the case that we do not
+			// receive both a FINISHED and a FAILED notification when a flow fails.
+			// If we determine that to be incorrect, we'll need to change some logic
+			// around to ensure that we get the correct result for the flow.
+			result = louhi.FlowResultSuccess
+			finishedAt = ts
+		}
 	}
 	return &louhi.FlowExecution{
-		Artifacts:    n.ArtifactLink,
-		CreatedAt:    ts,
-		FinishedAt:   finishedAt,
-		FlowID:       n.FlowUniqueKey,
-		FlowName:     n.FlowName,
-		GeneratedCLs: n.GeneratedCls,
-		GitBranch:    n.Branch,
-		GitCommit:    n.RefSha,
-		ID:           n.PipelineExecutionId,
-		Link:         n.Link,
-		ModifiedAt:   ts,
-		ProjectID:    n.ProjectId,
-		Result:       result,
-		StartedBy:    n.StartedBy,
-		TriggerType:  louhi.TriggerType(n.TriggerType),
+		Artifacts:        n.ArtifactLink,
+		CreatedAt:        ts,
+		FinishedAt:       finishedAt,
+		FlowID:           n.FlowUniqueKey,
+		FlowName:         n.FlowName,
+		GeneratedCLs:     n.GeneratedCls,
+		GitBranch:        n.Branch,
+		GitCommit:        n.RefSha,
+		ID:               n.PipelineExecutionId,
+		Link:             n.Link,
+		LouhiExecutionID: n.PipelineExecutionId,
+		LouhiFlowID:      n.FlowUniqueKey,
+		LouhiFlowName:    n.FlowName,
+		ModifiedAt:       ts,
+		ProjectID:        n.ProjectId,
+		Result:           result,
+		StartedBy:        n.StartedBy,
+		TriggerType:      louhi.TriggerType(n.TriggerType),
 	}
 }
 
@@ -59,6 +65,12 @@ type Ingester struct {
 	db     louhi.DB
 	gerrit gerrit.GerritInterface
 	repos  []gitiles.GitilesRepo
+	// mtx serializes read-modify-write updates within a single ingester process
+	// (assuming single-replica ingestion such as datahopper) so concurrent
+	// Pub/Sub callbacks for the same execution do not overwrite each other's
+	// Artifacts or GeneratedCLs. Multi-replica ingestion would require
+	// Firestore transactions instead.
+	mtx sync.Mutex
 }
 
 // NewIngester returns an Ingester instance.
@@ -70,66 +82,124 @@ func NewIngester(db louhi.DB, g gerrit.GerritInterface, repos []gitiles.GitilesR
 	}
 }
 
+// mergeFlowExecution merges fields from src into dst in place.
+func mergeFlowExecution(dst, src *louhi.FlowExecution) {
+	if len(src.Artifacts) > 0 {
+		dst.Artifacts = util.NewStringSet(dst.Artifacts, src.Artifacts).Keys()
+		sort.Strings(dst.Artifacts)
+	}
+	if dst.Build == "" {
+		dst.Build = src.Build
+	}
+	if util.TimeIsZero(dst.CreatedAt) || (!util.TimeIsZero(src.CreatedAt) && src.CreatedAt.Before(dst.CreatedAt)) {
+		dst.CreatedAt = src.CreatedAt
+	}
+	if dst.FlowName == "" {
+		dst.FlowName = src.FlowName
+	}
+	if dst.FlowID == "" {
+		dst.FlowID = src.FlowID
+	}
+	if len(src.GeneratedCLs) > 0 {
+		dst.GeneratedCLs = util.NewStringSet(dst.GeneratedCLs, src.GeneratedCLs).Keys()
+		sort.Strings(dst.GeneratedCLs)
+	}
+	if dst.GitBranch == "" {
+		dst.GitBranch = src.GitBranch
+	}
+	if dst.GitCommit == "" {
+		dst.GitCommit = src.GitCommit
+	}
+	// Note: this should never happen, since we use ID as the database document
+	// ID, so it'll be populated if it made it into the DB.
+	if dst.ID == "" {
+		dst.ID = src.ID
+	}
+	if len(dst.Images) == 0 && len(src.Images) > 0 {
+		dst.Images = append([]string(nil), src.Images...)
+	}
+	if dst.Link == "" {
+		dst.Link = src.Link
+	}
+	if dst.LouhiExecutionID == "" {
+		dst.LouhiExecutionID = src.LouhiExecutionID
+	}
+	if dst.LouhiFlowID == "" {
+		dst.LouhiFlowID = src.LouhiFlowID
+	}
+	if dst.LouhiFlowName == "" {
+		dst.LouhiFlowName = src.LouhiFlowName
+	}
+	if dst.ProjectID == "" {
+		dst.ProjectID = src.ProjectID
+	}
+	if src.Finished() && (util.TimeIsZero(dst.FinishedAt) || !src.FinishedAt.Before(dst.FinishedAt)) {
+		dst.Result = src.Result
+		dst.FinishedAt = src.FinishedAt
+	} else if dst.Result == louhi.FlowResultPending {
+		dst.Result = louhi.FlowResultUnknown
+	}
+	if dst.SourceCL == "" {
+		dst.SourceCL = src.SourceCL
+	}
+	if dst.StartedBy == "" {
+		dst.StartedBy = src.StartedBy
+	}
+	if dst.TriggerType == "" {
+		dst.TriggerType = src.TriggerType
+	}
+	if src.ModifiedAt.After(dst.ModifiedAt) {
+		dst.ModifiedAt = src.ModifiedAt
+	}
+}
+
 // UpdateFlowFromNotification retrieves the FlowExecution from the DB, updates
-// it from the Notifaction, and updates it into the DB.
+// it from the Notification, and updates it into the DB.
 func (i *Ingester) UpdateFlowFromNotification(ctx context.Context, n *louhi.Notification, ts time.Time) error {
+	i.mtx.Lock()
+	defer i.mtx.Unlock()
+
 	newFlow := NotificationToFlowExecution(ctx, n, ts)
-	oldFlow, err := i.db.GetFlowExecution(ctx, newFlow.ID)
-	if err != nil {
-		return skerr.Wrapf(err, "failed to retrieve flow %q from DB", newFlow.ID)
+	var oldFlow *louhi.FlowExecution
+	var duplicateDocID string
+	var err error
+	if localID, ok := louhi.ParseSkiaCDStartedBy(n.StartedBy); ok {
+		newFlow.ID = localID
+		oldFlow, err = i.db.GetFlowExecution(ctx, localID)
+		if err != nil {
+			return skerr.Wrapf(err, "failed to retrieve flow %q from DB", localID)
+		}
+		if oldFlow == nil && n.PipelineExecutionId != "" {
+			oldFlow, err = i.db.GetFlowExecutionByLouhiID(ctx, n.PipelineExecutionId)
+			if err != nil {
+				return skerr.Wrapf(err, "failed to retrieve flow by Louhi execution ID %q from DB", n.PipelineExecutionId)
+			}
+		} else if oldFlow != nil && n.PipelineExecutionId != "" && n.PipelineExecutionId != oldFlow.ID {
+			// An out-of-order notification without StartedBy (e.g. CREATED_ARTIFACT)
+			// creates an orphan document keyed by PipelineExecutionId. Always
+			// check by point lookup so retries after a failed DeleteFlowExecution
+			// self-heal rather than leaving duplicate LouhiExecutionID docs.
+			orphan, err := i.db.GetFlowExecution(ctx, n.PipelineExecutionId)
+			if err != nil {
+				return skerr.Wrapf(err, "failed to retrieve orphan flow %q from DB", n.PipelineExecutionId)
+			}
+			if orphan != nil && (orphan.LouhiExecutionID == "" || orphan.LouhiExecutionID == n.PipelineExecutionId) {
+				mergeFlowExecution(oldFlow, orphan)
+				duplicateDocID = orphan.ID
+			}
+		}
+	} else if n.PipelineExecutionId != "" {
+		oldFlow, err = i.db.GetFlowExecutionByLouhiID(ctx, n.PipelineExecutionId)
+		if err != nil {
+			return skerr.Wrapf(err, "failed to retrieve flow %q from DB", n.PipelineExecutionId)
+		}
 	}
 
 	// This might be the first time we've seen this flow.
 	if oldFlow == nil {
 		oldFlow = newFlow
 	}
-	if len(newFlow.Artifacts) > 0 {
-		oldFlow.Artifacts = util.NewStringSet(oldFlow.Artifacts, newFlow.Artifacts).Keys()
-		sort.Strings(oldFlow.Artifacts)
-	}
-	if util.TimeIsZero(oldFlow.CreatedAt) || (!util.TimeIsZero(newFlow.CreatedAt) && newFlow.CreatedAt.Before(oldFlow.CreatedAt)) {
-		oldFlow.CreatedAt = newFlow.CreatedAt
-	}
-	if oldFlow.FlowName == "" {
-		oldFlow.FlowName = newFlow.FlowName
-	}
-	if oldFlow.FlowID == "" {
-		oldFlow.FlowID = newFlow.FlowID
-	}
-	if len(newFlow.GeneratedCLs) > 0 {
-		oldFlow.GeneratedCLs = util.NewStringSet(oldFlow.GeneratedCLs, newFlow.GeneratedCLs).Keys()
-		sort.Strings(oldFlow.GeneratedCLs)
-	}
-	if oldFlow.GitBranch == "" {
-		oldFlow.GitBranch = newFlow.GitBranch
-	}
-	if oldFlow.GitCommit == "" {
-		oldFlow.GitCommit = newFlow.GitCommit
-	}
-	// Note: this should never happen, since we use PipelineExecutionId as the
-	// database ID, so it'll be populated if it made it into the DB.
-	if oldFlow.ID == "" {
-		oldFlow.ID = newFlow.ID
-	}
-	if oldFlow.Link == "" {
-		oldFlow.Link = newFlow.Link
-	}
-	if oldFlow.ProjectID == "" {
-		oldFlow.ProjectID = newFlow.ProjectID
-	}
-	if newFlow.Result != louhi.FlowResultUnknown {
-		oldFlow.Result = newFlow.Result
-		oldFlow.FinishedAt = newFlow.FinishedAt
-	}
-	if oldFlow.StartedBy == "" {
-		oldFlow.StartedBy = newFlow.StartedBy
-	}
-	if oldFlow.TriggerType == "" {
-		oldFlow.TriggerType = newFlow.TriggerType
-	}
-	if newFlow.ModifiedAt.After(oldFlow.ModifiedAt) {
-		oldFlow.ModifiedAt = newFlow.ModifiedAt
-	}
+	mergeFlowExecution(oldFlow, newFlow)
 
 	// Retrieve the CL information for the flow, but only if we haven't done so
 	// yet.
@@ -155,7 +225,12 @@ func (i *Ingester) UpdateFlowFromNotification(ctx context.Context, n *louhi.Noti
 	}
 
 	if err := i.db.PutFlowExecution(ctx, oldFlow); err != nil {
-		return skerr.Wrapf(err, "failed to update flow %q in DB", n.PipelineExecutionId)
+		return skerr.Wrapf(err, "failed to update flow %q (Louhi execution %q) in DB", oldFlow.ID, n.PipelineExecutionId)
+	}
+	if duplicateDocID != "" {
+		if err := i.db.DeleteFlowExecution(ctx, duplicateDocID); err != nil {
+			return skerr.Wrapf(err, "failed to delete duplicate flow %q from DB", duplicateDocID)
+		}
 	}
 	return nil
 }

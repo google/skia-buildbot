@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "louhi",
@@ -12,4 +13,11 @@ go_library(
         "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_google_protobuf//runtime/protoimpl",
     ],
+)
+
+go_test(
+    name = "louhi_test",
+    srcs = ["louhi_test.go"],
+    embed = [":louhi"],
+    deps = ["@com_github_stretchr_testify//assert"],
 )
