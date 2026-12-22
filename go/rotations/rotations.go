@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	SkiaGardenerURL  = "https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gardener"
-	InfraGardenerURL = "https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-infra-gardener"
+	SkiaGardenerURL  = "https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gardener"
+	InfraGardenerURL = "https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-infra-gardener"
 
 	errMsgTmpl = "Unable to parse rotation member(s) from %q. JSON: %q"
 )

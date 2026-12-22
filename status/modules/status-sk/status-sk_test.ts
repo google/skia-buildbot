@@ -78,19 +78,19 @@ describe('status-sk', () => {
     fetchMock.get('https://example.com/treestatus/skia/current', treeStatusResp);
     fetchMock.get('https://example.com/treestatus/buildbot/current', treeStatusResp);
     fetchMock.get(
-      'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gardener',
+      'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gardener',
       generalRoleResp
     );
     fetchMock.get(
-      'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gpu-gardener',
+      'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gpu-gardener',
       gpuRoleResp
     );
     fetchMock.get(
-      'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-android-gardener',
+      'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-android-gardener',
       androidRoleResp
     );
     fetchMock.get(
-      'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-infra-gardener',
+      'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-infra-gardener',
       infraRoleResp
     );
     fetchMock.post('/json/failure-classes', []);

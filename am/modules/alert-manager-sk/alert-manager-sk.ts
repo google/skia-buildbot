@@ -154,7 +154,7 @@ export class AlertManagerSk extends HTMLElement {
   constructor() {
     super();
 
-    fetch('https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-infra-gardener', {
+    fetch('https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-infra-gardener', {
       mode: 'cors',
     })
       .then(jsonOrThrow)

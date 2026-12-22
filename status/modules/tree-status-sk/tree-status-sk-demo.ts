@@ -14,19 +14,19 @@ import {
 
 fetchMock.get('https://test-tree-status/test-repo/current', () => getTreeStatusResp());
 fetchMock.get(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gardener',
   generalRoleResp
 );
 fetchMock.get(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gpu-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gpu-gardener',
   gpuRoleResp
 );
 fetchMock.get(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-android-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-android-gardener',
   androidRoleResp
 );
 fetchMock.get(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-infra-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-infra-gardener',
   infraRoleResp
 );
 Date.now = () => 1600883976659;

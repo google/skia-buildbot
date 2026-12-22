@@ -81,19 +81,19 @@ fetchMock.getOnce('https://bugs-central.skia.org/get_client_counts', <GetClientC
 });
 fetchMock.getOnce('https://example.com/treestatus/skia/current', treeStatusResp);
 fetchMock.getOnce(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gardener',
   generalRoleResp
 );
 fetchMock.getOnce(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gpu-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gpu-gardener',
   gpuRoleResp
 );
 fetchMock.getOnce(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-android-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-android-gardener',
   androidRoleResp
 );
 fetchMock.getOnce(
-  'https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-infra-gardener',
+  'https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-infra-gardener',
   infraRoleResp
 );
 fetchMock.post('/json/failure-classes', []);

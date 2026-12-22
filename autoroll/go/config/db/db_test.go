@@ -75,7 +75,7 @@ owner_primary:  "borenet"
 owner_secondary:  "rmistry"
 contacts:  "borenet@google.com"
 service_account:  "chromium-autoroll@skia-public.iam.gserviceaccount.com"
-reviewer:  "https://chrome-ops-rotation-proxy.appspot.com/current/grotation:skia-gardener"
+reviewer:  "https://chrome-ops-rotation-proxy.appspot.com/current/oncallator:skia-gardener"
 supports_manual_rolls:  true
 commit_msg:  {
 	bug_project:  "chromium"
