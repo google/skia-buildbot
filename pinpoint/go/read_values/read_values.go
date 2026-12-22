@@ -35,12 +35,20 @@ func IsSupportedAggregation(aggregationMethod string) bool {
 
 // CASProvider provides API to fetch perf results from a given CAS digest.
 type CASProvider interface {
+	Close() error
 	Fetch(context.Context, *apipb.CASReference) (map[string]perfresults.PerfResults, error)
 }
 
 // rbeProvider implements CASProvider to fetch perf results from RBE backend.
 type rbeProvider struct {
 	*rbeclient.Client
+}
+
+func (r *rbeProvider) Close() error {
+	if r == nil || r.Client == nil {
+		return nil
+	}
+	return skerr.Wrap(r.Client.Close())
 }
 
 func (r *rbeProvider) Fetch(ctx context.Context, digest *apipb.CASReference) (map[string]perfresults.PerfResults, error) {
@@ -53,23 +61,34 @@ type perfCASClient struct {
 	provider CASProvider
 }
 
+// Close closes the underlying CAS provider and its gRPC connections.
+func (c *perfCASClient) Close() error {
+	if c == nil || c.provider == nil {
+		return nil
+	}
+	return skerr.Wrap(c.provider.Close())
+}
+
 // DialRBECAS dials an RBE CAS client given a swarming instance.
-// Pinpoint uses 3 swarming instances to store CAS results
-// https://skia.googlesource.com/buildbot/+/5291743c698e/cabe/go/backends/rbecas.go#19
+// Pinpoint uses 3 swarming instances to store CAS results.
+// Callers are responsible for calling Close() on the returned client.
 func DialRBECAS(ctx context.Context, instance string) (*perfCASClient, error) {
-	clients, err := backends.DialRBECAS(ctx)
+	return dialRBECAS(ctx, instance, func(ctx context.Context, instance string) (*rbeclient.Client, error) {
+		return backends.DialRBECASInstance(ctx, instance)
+	})
+}
+
+func dialRBECAS(ctx context.Context, instance string, dial func(context.Context, string) (*rbeclient.Client, error)) (*perfCASClient, error) {
+	client, err := dial(ctx, instance)
 	if err != nil {
-		sklog.Errorf("Failed to dial RBE CAS client due to error: %v", err)
+		sklog.Errorf("Failed to dial RBE CAS client for instance %q due to error: %v", instance, err)
 		return nil, skerr.Wrap(err)
 	}
-	if client, ok := clients[instance]; ok {
-		return &perfCASClient{
-			provider: &rbeProvider{
-				Client: client,
-			},
-		}, nil
-	}
-	return nil, skerr.Fmt("swarming instance %s is not within the set of allowed instances", instance)
+	return &perfCASClient{
+		provider: &rbeProvider{
+			Client: client,
+		},
+	}, nil
 }
 
 // ReadValuesByChart reads Pinpoint results for the benchmark and chart from a list of CAS digests.
@@ -78,8 +97,10 @@ func DialRBECAS(ctx context.Context, instance string) (*perfCASClient, error) {
 // Example Usage:
 //
 //	ctx := context.Background()
-//	client, err := DialRBECAS(ctx)
-//	values := client.ReadValuesByChart(ctx, benchmark, chart, digests, nil)
+//	client, err := DialRBECAS(ctx, instance)
+//	if err != nil { ... }
+//	defer util.Close(client)
+//	values, err := client.ReadValuesByChart(ctx, benchmark, chart, digests, "")
 
 // TODO(b/327020123): Migrate CABE backends into pinpoint/go/backends/
 func (c *perfCASClient) ReadValuesByChart(ctx context.Context, benchmark, chart string, digests []*apipb.CASReference, agg string) (*workflows.TestResults, error) {

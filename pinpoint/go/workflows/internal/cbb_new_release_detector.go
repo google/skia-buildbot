@@ -44,14 +44,17 @@ import (
 	"strings"
 	"time"
 
+	rbeclient "github.com/bazelbuild/remote-apis-sdks/go/pkg/client"
 	"github.com/bazelbuild/remote-apis-sdks/go/pkg/digest"
 	repb "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+	"google.golang.org/protobuf/proto"
 
 	"go.skia.org/infra/go/httputils"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
+	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/pinpoint/go/backends"
 	"go.skia.org/infra/pinpoint/go/common"
 	"go.skia.org/infra/pinpoint/go/workflows"
@@ -367,20 +370,44 @@ func CbbGetBrowserVersionsWorkflow(ctx workflow.Context, browser string) ([]Buil
 	return results, nil
 }
 
+type casBlobClient interface {
+	Close() error
+	ReadBlob(ctx context.Context, d digest.Digest) ([]byte, *rbeclient.MovedBytesMetadata, error)
+	ReadProto(ctx context.Context, d digest.Digest, msg proto.Message) (*rbeclient.MovedBytesMetadata, error)
+}
+
 func CollectBrowserVersionsActivity(ctx context.Context, browser, platform string, cr *CommitRun) ([]BuildInfo, error) {
+	return collectBrowserVersions(ctx, browser, platform, cr, func(ctx context.Context, instance string) (casBlobClient, error) {
+		cl, err := backends.DialRBECASInstance(ctx, instance)
+		if err != nil {
+			return nil, skerr.Wrap(err)
+		}
+		return cl, nil
+	})
+}
+
+func collectBrowserVersions(ctx context.Context, browser, platform string, cr *CommitRun, dial func(context.Context, string) (casBlobClient, error)) ([]BuildInfo, error) {
+	clients := make(map[string]casBlobClient)
+	defer func() {
+		for _, cl := range clients {
+			util.Close(cl)
+		}
+	}()
+
 	var results []BuildInfo
 	for _, run := range cr.Runs {
 		if !backends.HasCAS(run.CAS) {
 			return nil, skerr.Fmt("browser_versions task %s finished with status %s and no CAS output", run.TaskID, run.Status)
 		}
-		clients, err := backends.DialRBECAS(ctx)
-		if err != nil {
-			sklog.Errorf("Failed to dial RBE CAS client due to error: %v", err)
-			return nil, skerr.Wrap(err)
-		}
 		cl, ok := clients[run.CAS.CasInstance]
 		if !ok {
-			return nil, skerr.Fmt("swarming instance %s is not within the set of allowed instances", run.CAS.CasInstance)
+			var err error
+			cl, err = dial(ctx, run.CAS.CasInstance)
+			if err != nil {
+				sklog.Errorf("Failed to dial RBE CAS client for instance %q due to error: %v", run.CAS.CasInstance, err)
+				return nil, skerr.Wrap(err)
+			}
+			clients[run.CAS.CasInstance] = cl
 		}
 
 		d, err := digest.NewFromString(fmt.Sprintf("%s/%d", run.CAS.Digest.Hash, run.CAS.Digest.SizeBytes))

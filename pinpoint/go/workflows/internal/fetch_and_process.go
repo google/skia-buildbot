@@ -17,8 +17,8 @@ import (
 
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/swarming"
+	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/pinpoint/go/backends"
-	"go.skia.org/infra/pinpoint/go/read_values"
 )
 
 // CollectAndUploadParams contains required paramers for the CollectAndUploadWorkflow.
@@ -91,7 +91,10 @@ func GetAllSampleValuesActivity(ctx context.Context, benchmark string, task *Tes
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to create swarming client")
 	}
+	return getAllSampleValues(ctx, benchmark, task, client, dialPerfValuesClient)
+}
 
+func getAllSampleValues(ctx context.Context, benchmark string, task *TestResult, client backends.SwarmingClient, dialCAS func(context.Context, string) (perfValuesClient, error)) ([]*TestResult, error) {
 	allValues := []*TestResult{}
 	status, err := client.GetStatus(ctx, task.SwarmingTaskID)
 	if err != nil {
@@ -113,10 +116,11 @@ func GetAllSampleValuesActivity(ctx context.Context, benchmark string, task *Tes
 		return []*TestResult{task}, nil
 	}
 
-	casClient, err := read_values.DialRBECAS(ctx, casRef.CasInstance)
+	casClient, err := dialCAS(ctx, casRef.CasInstance)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "Failed to create CAS client")
 	}
+	defer util.Close(casClient)
 
 	digests := []*swarming_proto.CASReference{casRef}
 	valuesByChart, err := casClient.ReadValuesForAllCharts(ctx, benchmark, digests, "")

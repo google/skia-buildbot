@@ -6,12 +6,15 @@
 package internal
 
 import (
+	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	buildbucketpb "go.chromium.org/luci/buildbucket/proto"
+	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/swarming"
@@ -285,6 +288,141 @@ func TestSingleCommitRunner_MissingCAS_SkipsValueCollection(t *testing.T) {
 	require.NotNil(t, cr)
 	require.Equal(t, []*workflows.TestRun{expectedRun}, cr.Runs)
 	env.AssertExpectations(t)
+}
+
+type fakePerfValuesClient struct {
+	res        *workflows.TestResults
+	err        error
+	closeCount int
+}
+
+func (f *fakePerfValuesClient) Close() error {
+	f.closeCount++
+	return nil
+}
+
+func (f *fakePerfValuesClient) ReadValuesByChart(context.Context, string, string, []*apipb.CASReference, string) (*workflows.TestResults, error) {
+	return f.res, f.err
+}
+
+func (f *fakePerfValuesClient) ReadValuesForAllCharts(context.Context, string, []*apipb.CASReference, string) (*workflows.TestResults, error) {
+	return f.res, f.err
+}
+
+func TestCollectValues_ClosesClientOnSuccessAndError(t *testing.T) {
+	run := &workflows.TestRun{
+		CAS: &apipb.CASReference{
+			CasInstance: "projects/chrome-swarming/instances/default_instance",
+		},
+	}
+
+	t.Run("success closes client", func(t *testing.T) {
+		expected := &workflows.TestResults{Values: map[string][]float64{"chart": {1.5}}}
+		fake := &fakePerfValuesClient{res: expected}
+		var dialedInstance string
+
+		got, err := collectValues(context.Background(), run, "bench", "chart", "", func(_ context.Context, instance string) (perfValuesClient, error) {
+			dialedInstance = instance
+			return fake, nil
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, expected, got)
+		assert.Equal(t, run.CAS.CasInstance, dialedInstance)
+		assert.Equal(t, 1, fake.closeCount)
+	})
+
+	t.Run("read error closes client", func(t *testing.T) {
+		readErr := errors.New("read failed")
+		fake := &fakePerfValuesClient{err: readErr}
+
+		got, err := collectValues(context.Background(), run, "bench", "chart", "", func(_ context.Context, _ string) (perfValuesClient, error) {
+			return fake, nil
+		})
+
+		require.ErrorIs(t, err, readErr)
+		assert.Nil(t, got)
+		assert.Equal(t, 1, fake.closeCount)
+	})
+
+	t.Run("dial error returns wrapped error", func(t *testing.T) {
+		dialErr := errors.New("dial failed")
+
+		got, err := collectValues(context.Background(), run, "bench", "chart", "", func(_ context.Context, _ string) (perfValuesClient, error) {
+			return nil, skerr.Wrap(dialErr)
+		})
+
+		require.ErrorIs(t, err, dialErr)
+		assert.Nil(t, got)
+	})
+
+	t.Run("nil run or nil CAS returns error without dialing", func(t *testing.T) {
+		dialCalls := 0
+		dial := func(_ context.Context, _ string) (perfValuesClient, error) {
+			dialCalls++
+			return nil, nil
+		}
+
+		got, err := collectValues(context.Background(), nil, "bench", "chart", "", dial)
+		require.ErrorContains(t, err, "no CAS reference")
+		assert.Nil(t, got)
+
+		got, err = collectValues(context.Background(), &workflows.TestRun{}, "bench", "chart", "", dial)
+		require.ErrorContains(t, err, "no CAS reference")
+		assert.Nil(t, got)
+		assert.Zero(t, dialCalls)
+	})
+}
+
+func TestCollectAllValues_ClosesClientOnSuccessAndError(t *testing.T) {
+	run := &workflows.TestRun{
+		CAS: &apipb.CASReference{
+			CasInstance: "projects/chrome-swarming/instances/default_instance",
+		},
+	}
+
+	t.Run("success closes client", func(t *testing.T) {
+		expected := &workflows.TestResults{Values: map[string][]float64{"chart": {2.5}}}
+		fake := &fakePerfValuesClient{res: expected}
+
+		got, err := collectAllValues(context.Background(), run, "bench", "", func(_ context.Context, _ string) (perfValuesClient, error) {
+			return fake, nil
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, expected, got)
+		assert.Equal(t, 1, fake.closeCount)
+	})
+
+	t.Run("read error closes client", func(t *testing.T) {
+		readErr := errors.New("read failed")
+		fake := &fakePerfValuesClient{err: readErr}
+
+		got, err := collectAllValues(context.Background(), run, "bench", "", func(_ context.Context, _ string) (perfValuesClient, error) {
+			return fake, nil
+		})
+
+		require.ErrorIs(t, err, readErr)
+		assert.Nil(t, got)
+		assert.Equal(t, 1, fake.closeCount)
+	})
+
+	t.Run("nil run or nil CAS returns error without dialing", func(t *testing.T) {
+		dialCalls := 0
+		dial := func(_ context.Context, _ string) (perfValuesClient, error) {
+			dialCalls++
+			return nil, nil
+		}
+
+		got, err := collectAllValues(context.Background(), nil, "bench", "", dial)
+		require.ErrorContains(t, err, "no CAS reference")
+		assert.Nil(t, got)
+
+		got, err = collectAllValues(context.Background(), &workflows.TestRun{}, "bench", "", dial)
+		require.ErrorContains(t, err, "no CAS reference")
+		assert.Nil(t, got)
+		assert.Zero(t, dialCalls)
+	})
 }
 
 // runSingleCommitRunnerAndGetPeakRuns runs SingleCommitRunner with mocked

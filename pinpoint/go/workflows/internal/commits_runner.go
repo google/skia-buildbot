@@ -15,6 +15,7 @@ import (
 
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
+	"go.skia.org/infra/go/util"
 	"go.skia.org/infra/pinpoint/go/bot_configs"
 	"go.skia.org/infra/pinpoint/go/common"
 	"go.skia.org/infra/pinpoint/go/read_values"
@@ -300,12 +301,34 @@ func getBotDimension(finishedIteration, iteration int32, botIds []string) map[st
 	return botDimension
 }
 
+type perfValuesClient interface {
+	Close() error
+	ReadValuesByChart(ctx context.Context, benchmark, chart string, digests []*apipb.CASReference, agg string) (*workflows.TestResults, error)
+	ReadValuesForAllCharts(ctx context.Context, benchmark string, digests []*apipb.CASReference, agg string) (*workflows.TestResults, error)
+}
+
+func dialPerfValuesClient(ctx context.Context, instance string) (perfValuesClient, error) {
+	client, err := read_values.DialRBECAS(ctx, instance)
+	if err != nil {
+		return nil, skerr.Wrap(err)
+	}
+	return client, nil
+}
+
 // CollectValuesActivity is an activity to collect sampled values from a single test run.
 func CollectValuesActivity(ctx context.Context, run *workflows.TestRun, benchmark, chart, aggMethod string) (*workflows.TestResults, error) {
-	client, err := read_values.DialRBECAS(ctx, run.CAS.CasInstance)
+	return collectValues(ctx, run, benchmark, chart, aggMethod, dialPerfValuesClient)
+}
+
+func collectValues(ctx context.Context, run *workflows.TestRun, benchmark, chart, aggMethod string, dial func(context.Context, string) (perfValuesClient, error)) (*workflows.TestResults, error) {
+	if run == nil || run.CAS == nil {
+		return nil, skerr.Fmt("test run has no CAS reference")
+	}
+	client, err := dial(ctx, run.CAS.CasInstance)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "failed to dial rbe client")
 	}
+	defer util.Close(client)
 	res, err := client.ReadValuesByChart(ctx, benchmark, chart, []*apipb.CASReference{run.CAS}, aggMethod)
 	if err != nil {
 		return nil, skerr.Wrap(err)
@@ -315,10 +338,18 @@ func CollectValuesActivity(ctx context.Context, run *workflows.TestRun, benchmar
 
 // CollectAllValuesActivity is an activity to collect all sampled values from a single test run.
 func CollectAllValuesActivity(ctx context.Context, run *workflows.TestRun, benchmark, aggMethod string) (*workflows.TestResults, error) {
-	client, err := read_values.DialRBECAS(ctx, run.CAS.CasInstance)
+	return collectAllValues(ctx, run, benchmark, aggMethod, dialPerfValuesClient)
+}
+
+func collectAllValues(ctx context.Context, run *workflows.TestRun, benchmark, aggMethod string, dial func(context.Context, string) (perfValuesClient, error)) (*workflows.TestResults, error) {
+	if run == nil || run.CAS == nil {
+		return nil, skerr.Fmt("test run has no CAS reference")
+	}
+	client, err := dial(ctx, run.CAS.CasInstance)
 	if err != nil {
 		return nil, skerr.Wrapf(err, "failed to dial rbe client")
 	}
+	defer util.Close(client)
 	res, err := client.ReadValuesForAllCharts(ctx, benchmark, []*apipb.CASReference{run.CAS}, aggMethod)
 	if err != nil {
 		return nil, skerr.Wrap(err)

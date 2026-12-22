@@ -10,10 +10,13 @@ package backends
 
 import (
 	"context"
+	"slices"
 
 	"google.golang.org/grpc"
 
+	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/go/sklog"
+	"go.skia.org/infra/go/util"
 
 	rbeclient "github.com/bazelbuild/remote-apis-sdks/go/pkg/client"
 )
@@ -28,15 +31,17 @@ var casInstances = []string{
 	"projects/omnibot-swarming-server/instances/default_instance",
 }
 
-// DialRBECAS will attempt to dial a set of RBE-CAS service backends for CABE.
-// We create one Client for each RBE-CAS instance we need to connect to, each
-// of which is Dialed separately. Returns either a map of CAS instance name to
-// Client, or an error if any of the Clients could not be Dialed.
-func DialRBECAS(ctx context.Context, dialOpts ...grpc.DialOption) (map[string]*rbeclient.Client, error) {
+type rbeClientDialer func(ctx context.Context, casInstance string) (*rbeclient.Client, error)
+
+func isAllowedCASInstance(instance string) bool {
+	return slices.Contains(casInstances, instance)
+}
+
+func newRBECASDialer(ctx context.Context, dialOpts ...grpc.DialOption) (rbeClientDialer, error) {
 	creds, err := outboundGRPCCreds(ctx)
 	if err != nil {
 		sklog.Errorf("getting grpc creds: %v", err)
-		return nil, err
+		return nil, skerr.Wrap(err)
 	}
 	dialParams := rbeclient.DialParams{
 		Service:               rbeServiceAddress,
@@ -46,38 +51,33 @@ func DialRBECAS(ctx context.Context, dialOpts ...grpc.DialOption) (map[string]*r
 	perRPCCreds := &rbeclient.PerRPCCreds{
 		Creds: *creds,
 	}
+	return func(ctx context.Context, casInstance string) (*rbeclient.Client, error) {
+		return rbeclient.NewClient(ctx, casInstance, dialParams, perRPCCreds)
+	}, nil
+}
 
-	type connectResult struct {
-		rbeClient   *rbeclient.Client
-		err         error
-		casInstance string
+// DialRBECASInstance dials a single RBE-CAS client for the given allowed CAS instance.
+// Callers are responsible for calling Close() on the returned client.
+func DialRBECASInstance(ctx context.Context, instance string, dialOpts ...grpc.DialOption) (*rbeclient.Client, error) {
+	// Validate against the allowlist before fetching OAuth credentials so
+	// disallowed instances fail fast without credential or gRPC setup.
+	if !isAllowedCASInstance(instance) {
+		return nil, skerr.Fmt("swarming instance %s is not within the set of allowed instances", instance)
 	}
-	results := make(chan connectResult)
-
-	for _, casInstance := range casInstances {
-		casInstance := casInstance
-		go func() {
-			rbeClient, err := rbeclient.NewClient(ctx, casInstance, dialParams, perRPCCreds)
-			results <- connectResult{
-				rbeClient:   rbeClient,
-				err:         err,
-				casInstance: casInstance,
-			}
-		}()
+	dial, err := newRBECASDialer(ctx, dialOpts...)
+	if err != nil {
+		return nil, err
 	}
+	return dialRBECASInstance(ctx, instance, dial)
+}
 
-	rbeClients := map[string]*rbeclient.Client{}
-
-	for range casInstances {
-		result := <-results
-		if result.err != nil {
-			// Don't just return here; that would leak any remaining goroutines trying to
-			// send on chan results. So read everything from the channel first, then return
-			// an error later, if there were any.
-			err = result.err
+func dialRBECASInstance(ctx context.Context, instance string, dial rbeClientDialer) (*rbeclient.Client, error) {
+	rbeClient, err := dial(ctx, instance)
+	if err != nil {
+		if rbeClient != nil {
+			util.Close(rbeClient)
 		}
-		rbeClients[result.casInstance] = result.rbeClient
+		return nil, skerr.Wrapf(err, "dialing RBE-CAS instance %q", instance)
 	}
-
-	return rbeClients, err
+	return rbeClient, nil
 }

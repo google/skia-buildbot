@@ -11,13 +11,19 @@ import (
 	"maps"
 	"testing"
 
+	rbeclient "github.com/bazelbuild/remote-apis-sdks/go/pkg/client"
+	"github.com/bazelbuild/remote-apis-sdks/go/pkg/digest"
+	repb "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	apipb "go.chromium.org/luci/swarming/proto/api_v2"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
+	"google.golang.org/protobuf/proto"
 
+	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/pinpoint/go/backends"
 	"go.skia.org/infra/pinpoint/go/common"
 	"go.skia.org/infra/pinpoint/go/run_benchmark"
@@ -39,6 +45,194 @@ func TestCollectBrowserVersionsActivity_NilCAS_ReturnsDescriptiveError(t *testin
 	require.Error(t, err)
 	assert.Nil(t, res)
 	assert.Contains(t, err.Error(), "browser_versions task task-missing-stp finished with status BENCHMARK_FAILURE and no CAS output")
+}
+
+type fakeCASBlobClient struct {
+	rootDirs   map[string]*repb.Directory
+	blobs      map[string][]byte
+	readErr    error
+	closeCount int
+}
+
+func (f *fakeCASBlobClient) Close() error {
+	f.closeCount++
+	return nil
+}
+
+func (f *fakeCASBlobClient) ReadProto(_ context.Context, d digest.Digest, msg proto.Message) (*rbeclient.MovedBytesMetadata, error) {
+	if f.readErr != nil {
+		return nil, f.readErr
+	}
+	dir, ok := f.rootDirs[d.String()]
+	if !ok {
+		return nil, skerr.Fmt("root directory digest not found")
+	}
+	proto.Merge(msg, dir)
+	return nil, nil
+}
+
+func (f *fakeCASBlobClient) ReadBlob(_ context.Context, d digest.Digest) ([]byte, *rbeclient.MovedBytesMetadata, error) {
+	if f.readErr != nil {
+		return nil, nil, f.readErr
+	}
+	blob, ok := f.blobs[d.String()]
+	if !ok {
+		return nil, nil, skerr.Fmt("blob digest not found")
+	}
+	return blob, nil, nil
+}
+
+func makeFakeBrowserVersionsCAS(rootHash, blobHash, versionsJSON string) (*apipb.CASReference, *repb.Directory, []byte) {
+	blobBytes := []byte(versionsJSON)
+	fileDigest := &repb.Digest{
+		Hash:      blobHash,
+		SizeBytes: int64(len(blobBytes)),
+	}
+	dir := &repb.Directory{
+		Files: []*repb.FileNode{
+			{
+				Name:   browserVersionsFilename,
+				Digest: fileDigest,
+			},
+		},
+	}
+	casRef := &apipb.CASReference{
+		CasInstance: "projects/chrome-swarming/instances/default_instance",
+		Digest: &apipb.Digest{
+			Hash:      rootHash,
+			SizeBytes: 100,
+		},
+	}
+	return casRef, dir, blobBytes
+}
+
+func TestCollectBrowserVersions_ReusesAndClosesClientAcrossRuns(t *testing.T) {
+	const rootHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const blobHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	casRef, dir, blob := makeFakeBrowserVersionsCAS(rootHash, blobHash, `{"stable":"27.0.1"}`)
+
+	fakeClient := &fakeCASBlobClient{
+		rootDirs: map[string]*repb.Directory{
+			rootHash + "/100": dir,
+		},
+		blobs: map[string][]byte{
+			digest.Digest{Hash: blobHash, Size: int64(len(blob))}.String(): blob,
+		},
+	}
+
+	var dialCalls []string
+	cr := &CommitRun{
+		Runs: []*workflows.TestRun{
+			{TaskID: "t1", CAS: casRef},
+			{TaskID: "t2", CAS: casRef},
+			{TaskID: "t3", CAS: casRef},
+		},
+	}
+
+	got, err := collectBrowserVersions(context.Background(), "safari", "mac", cr, func(_ context.Context, instance string) (casBlobClient, error) {
+		dialCalls = append(dialCalls, instance)
+		return fakeClient, nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []BuildInfo{{
+		Browser:  "safari",
+		Channel:  "stable",
+		Platform: "mac",
+		Version:  "27.0.1",
+	}}, got)
+	assert.Equal(t, []string{casRef.CasInstance}, dialCalls)
+	assert.Equal(t, 1, fakeClient.closeCount)
+}
+
+func TestCollectBrowserVersions_ErrorOnSubsequentRun_ClosesDialedClient(t *testing.T) {
+	const rootHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const blobHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	casRef, dir, blob := makeFakeBrowserVersionsCAS(rootHash, blobHash, `{"stable":"27.0.1"}`)
+
+	fakeClient := &fakeCASBlobClient{
+		rootDirs: map[string]*repb.Directory{
+			rootHash + "/100": dir,
+		},
+		blobs: map[string][]byte{
+			digest.Digest{Hash: blobHash, Size: int64(len(blob))}.String(): blob,
+		},
+	}
+
+	cr := &CommitRun{
+		Runs: []*workflows.TestRun{
+			{TaskID: "t1", CAS: casRef},
+			{TaskID: "t2", Status: run_benchmark.State(backends.RunBenchmarkFailure), CAS: nil},
+		},
+	}
+
+	got, err := collectBrowserVersions(context.Background(), "safari", "mac", cr, func(_ context.Context, _ string) (casBlobClient, error) {
+		return fakeClient, nil
+	})
+
+	require.ErrorContains(t, err, "no CAS output")
+	assert.Nil(t, got)
+	assert.Equal(t, 1, fakeClient.closeCount)
+}
+
+func TestCollectBrowserVersions_MultipleInstances_ClosesAllClients(t *testing.T) {
+	const rootHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const blobHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	casRef1, dir, blob := makeFakeBrowserVersionsCAS(rootHash, blobHash, `{"stable":"130.0"}`)
+	casRef2 := &apipb.CASReference{
+		CasInstance: "projects/chromium-swarm/instances/default_instance",
+		Digest:      casRef1.Digest,
+	}
+
+	client1 := &fakeCASBlobClient{
+		rootDirs: map[string]*repb.Directory{rootHash + "/100": dir},
+		blobs:    map[string][]byte{digest.Digest{Hash: blobHash, Size: int64(len(blob))}.String(): blob},
+	}
+	client2 := &fakeCASBlobClient{
+		rootDirs: map[string]*repb.Directory{rootHash + "/100": dir},
+		blobs:    map[string][]byte{digest.Digest{Hash: blobHash, Size: int64(len(blob))}.String(): blob},
+	}
+	clientsByInstance := map[string]*fakeCASBlobClient{
+		casRef1.CasInstance: client1,
+		casRef2.CasInstance: client2,
+	}
+
+	var dialed []string
+	cr := &CommitRun{
+		Runs: []*workflows.TestRun{
+			{TaskID: "t1", CAS: casRef1},
+			{TaskID: "t2", CAS: casRef2},
+		},
+	}
+
+	got, err := collectBrowserVersions(context.Background(), "edge", "windows", cr, func(_ context.Context, instance string) (casBlobClient, error) {
+		dialed = append(dialed, instance)
+		return clientsByInstance[instance], nil
+	})
+
+	require.NoError(t, err)
+	assert.Len(t, got, 1)
+	assert.Equal(t, []string{casRef1.CasInstance, casRef2.CasInstance}, dialed)
+	assert.Equal(t, 1, client1.closeCount)
+	assert.Equal(t, 1, client2.closeCount)
+}
+
+func TestCollectBrowserVersionsActivity_DisallowedInstance_ReturnsErrorWithoutDialing(t *testing.T) {
+	cr := &CommitRun{
+		Runs: []*workflows.TestRun{
+			{
+				TaskID: "t1",
+				CAS: &apipb.CASReference{
+					CasInstance: "projects/unknown-swarming/instances/default_instance",
+					Digest:      &apipb.Digest{Hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SizeBytes: 10},
+				},
+			},
+		},
+	}
+
+	got, err := CollectBrowserVersionsActivity(context.Background(), "safari", "mac", cr)
+	require.ErrorContains(t, err, "not within the set of allowed instances")
+	assert.Nil(t, got)
 }
 
 func TestSendCbbStpDownloadErrorEmail_DispatchesDiagnosticAlertEmail(t *testing.T) {
