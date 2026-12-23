@@ -2280,7 +2280,7 @@
     "@@rules_oci+//oci:extensions.bzl%oci": {
       "general": {
         "bzlTransitiveDigest": "48mBsGmRAc9avLzUVYibjYzgMDj5MPLQjRGJUm1fvjA=",
-        "usagesDigest": "zBJqahH9/Dn/aByB9EJMTDLk6X4L828r1ExLC8tl4L4=",
+        "usagesDigest": "UOTwRPvlYKVf+tXgKR8iUNnZBOlenJKUm22XrhRT21Q=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -2319,7 +2319,7 @@
               "scheme": "https",
               "registry": "gcr.io",
               "repository": "skia-public/debugger-app-final",
-              "identifier": "sha256:02139740b7d23efc8aa779e679bdeb191d22c1363ab1b784e108336605905774",
+              "identifier": "sha256:bff6f632d3bad452b2011f4b566d580ca9092d0e1b26778b428086d6dffb8eb1",
               "target_name": "pinned_debugger_single",
               "bazel_tags": []
             }
@@ -2332,7 +2332,7 @@
               "scheme": "https",
               "registry": "gcr.io",
               "repository": "skia-public/debugger-app-final",
-              "identifier": "sha256:02139740b7d23efc8aa779e679bdeb191d22c1363ab1b784e108336605905774",
+              "identifier": "sha256:bff6f632d3bad452b2011f4b566d580ca9092d0e1b26778b428086d6dffb8eb1",
               "platforms": {},
               "platform": "@@rules_oci+//oci:pinned_debugger_single",
               "bzlmod_repository": "pinned_debugger",
