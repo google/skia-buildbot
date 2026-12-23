@@ -44,6 +44,21 @@ func updateRefs(ctx context.Context, dockerClient docker.Client, repo, workspace
 		})
 	}
 
+	repo = strings.TrimSpace(repo)
+	jsonRepo := strings.TrimSpace(imageInfo.UpdateRefsInRepo)
+	if repo != "" && jsonRepo != "" && repo != jsonRepo {
+		return td.FailStep(ctx, skerr.Fmt("--%s %q conflicts with update_refs_in_repo %q in %s", flagRepo, repo, jsonRepo, buildImagesJSONFile))
+	}
+	if repo == "" {
+		repo = jsonRepo
+	}
+	if repo == "" {
+		return td.Do(ctx, td.Props("No update_refs_in_repo specified; skipping reference updates"), func(ctx context.Context) error {
+			sklog.Info("No update_refs_in_repo specified; skipping reference updates.")
+			return nil
+		})
+	}
+
 	ts, err := initGitAuth(ctx, email)
 	if err != nil {
 		return td.FailStep(ctx, err)
@@ -108,6 +123,9 @@ func updateRefs(ctx context.Context, dockerClient docker.Client, repo, workspace
 				imageReplace = append(imageReplace, newRepl...)
 			}
 		}
+		if len(imageRegexes) == 0 {
+			return nil
+		}
 		return filepath.WalkDir(checkoutDir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -151,7 +169,10 @@ func updateRefs(ctx context.Context, dockerClient docker.Client, repo, workspace
 		imageList = append(imageList, path.Base(image.Image))
 	}
 	commitSubject := fmt.Sprintf("Update %s", strings.Join(imageList, ", "))
-	return cd.MaybeUploadCL(ctx, checkoutDir, commitSubject, "", srcRepo, srcCommit, louhiPubsubProject, executionID, rubberstamper.PushRequestAutoSubmit, nil)
+	if err := cd.MaybeUploadCL(ctx, checkoutDir, commitSubject, "", srcRepo, srcCommit, louhiPubsubProject, executionID, rubberstamper.PushRequestAutoSubmit, nil); err != nil {
+		return td.FailStep(ctx, err)
+	}
+	return nil
 }
 
 func findRegexesAndReplaces(image *SingleImageInfo, digest string) ([]*regexp.Regexp, []string) {

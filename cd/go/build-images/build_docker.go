@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"go.skia.org/infra/cd/go/build_config"
 	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/skerr"
 	"go.skia.org/infra/task_driver/go/td"
@@ -23,15 +24,17 @@ func validateRelativePath(flagName, p string, allowEmpty bool) error {
 		}
 		return skerr.Fmt("--%s must not be empty", flagName)
 	}
-	if filepath.IsAbs(p) {
-		return skerr.Fmt("--%s %q must be a relative path", flagName, p)
+	checkPath := p
+	if allowEmpty {
+		if filepath.Clean(p) == "." {
+			return nil
+		}
+		if !strings.HasPrefix(p, "/") && !filepath.IsAbs(p) {
+			checkPath = strings.TrimRight(p, "/")
+		}
 	}
-	cleaned := filepath.Clean(p)
-	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return skerr.Fmt("--%s %q must not escape its base directory", flagName, p)
-	}
-	if !allowEmpty && cleaned == "." {
-		return skerr.Fmt("--%s %q must specify a file path", flagName, p)
+	if err := build_config.ValidateRelativePath(checkPath); err != nil {
+		return skerr.Wrapf(err, "--%s", flagName)
 	}
 	return nil
 }

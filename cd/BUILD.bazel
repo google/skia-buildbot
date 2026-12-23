@@ -1,5 +1,6 @@
 load("@rules_pkg//:pkg.bzl", "pkg_tar")
 load("//bazel:skia_app_container.bzl", "skia_app_container")
+load("//bazel/go:go_test.bzl", "go_test")
 
 pkg_tar(
     name = "cd-symlinks",
@@ -81,4 +82,14 @@ skia_app_container(
         ],
     },
     repository = "skia-public/cd-dashboard",
+)
+
+go_test(
+    name = "cd_test",
+    srcs = ["builds_test.go"],
+    embedsrcs = ["builds.yaml"],
+    deps = [
+        "//cd/go/build_config",
+        "@com_github_stretchr_testify//require",
+    ],
 )

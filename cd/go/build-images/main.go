@@ -51,11 +51,13 @@ import (
 const (
 	flagAppName             = "app-name"
 	flagBackupReviewer      = "backup-reviewer"
+	flagBuild               = "build"
 	flagBuildDir            = "build-dir"
 	flagBuildScript         = "build-script"
 	flagCommit              = "commit"
 	flagCommitBodyFile      = "commit-body-file"
 	flagCommitSubject       = "commit-subject"
+	flagConfig              = "config"
 	flagDedupTopic          = "dedup-topic"
 	flagEmail               = "email"
 	flagExtraBazelArg       = "extra-bazel-arg"
@@ -319,14 +321,59 @@ func newApp() *cli.App {
 				}),
 			},
 			{
+				Name:        "run",
+				Description: "Build Docker images defined in an in-repo CD build config file.",
+				Usage:       "build-images run <options>",
+				Flags: append([]cli.Flag{
+					&cli.StringFlag{
+						Name:     flagCommit,
+						Usage:    "Commit at which to read the build config and build the image(s).",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagRepo,
+						Usage:    "URL of the repository containing the build config and build targets.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagWorkspace,
+						Usage:    "Path to Louhi workspace.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagConfig,
+						Usage:    "Repository-relative path to the CD builds YAML config file.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagBuild,
+						Usage:    "Build name from the config file to run.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagUser,
+						Usage:    "User name to attribute the build.",
+						Required: true,
+					},
+					&cli.StringFlag{
+						Name:     flagEmail,
+						Usage:    "Email address to attribute the build.",
+						Required: true,
+					},
+				}, commonFlags()...),
+				Action: actionAsTaskDriver(func(ctx *cli.Context) error {
+					return runBuild(ctx.Context, ctx.String(flagCommit), ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagUser), ctx.String(flagEmail), ctx.String(flagConfig), ctx.String(flagBuild))
+				}),
+			},
+			{
 				Name:        "update-references",
 				Description: "Update references to the images we built.",
 				Usage:       "update-references <options>",
 				Flags: append([]cli.Flag{
 					&cli.StringFlag{
 						Name:     flagRepo,
-						Usage:    "Repository URL.",
-						Required: true,
+						Usage:    "Repository URL to update. If empty, uses update_refs_in_repo from build-images.json.",
+						Required: false,
 					},
 					&cli.StringFlag{
 						Name:     flagWorkspace,
@@ -364,7 +411,7 @@ func newApp() *cli.App {
 					if err != nil {
 						return skerr.Wrap(err)
 					}
-					return updateRefs(ctx.Context, dc, ctx.String(flagRepo), ctx.String(flagWorkspace), ctx.String(flagEmail), strings.TrimSpace(ctx.String(flagLouhiPubSubProject)), strings.TrimSpace(ctx.String(flagLouhiExecutionID)), ctx.String(flagSourceRepo), ctx.String(flagSourceCommit))
+					return updateRefs(ctx.Context, dc, strings.TrimSpace(ctx.String(flagRepo)), ctx.String(flagWorkspace), ctx.String(flagEmail), strings.TrimSpace(ctx.String(flagLouhiPubSubProject)), strings.TrimSpace(ctx.String(flagLouhiExecutionID)), ctx.String(flagSourceRepo), ctx.String(flagSourceCommit))
 				}),
 			},
 			{
@@ -485,7 +532,8 @@ const (
 
 // buildImagesJSON describes the structure of buildImagesJSONFile.
 type buildImagesJSON struct {
-	Images []*SingleImageInfo `json:"images"`
+	Images           []*SingleImageInfo `json:"images"`
+	UpdateRefsInRepo string             `json:"update_refs_in_repo,omitempty"`
 }
 
 type SingleImageInfo struct {

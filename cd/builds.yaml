@@ -1,0 +1,11 @@
+builds:
+  - name: helloworld
+    trigger: manual
+    bazel:
+      extra_args:
+        - --config=remote
+        - --remote_download_toplevel
+      targets:
+        - target: //helloworld:load_helloworld
+          image: gcr.io/skia-public/helloworld
+    update_refs_in_repo: https://skia.googlesource.com/k8s-config.git

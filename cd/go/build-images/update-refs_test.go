@@ -414,6 +414,176 @@ func TestUpdateRefs_NoImages_ReturnsEarlyWithoutCloning(t *testing.T) {
 	require.Empty(t, res.Exceptions)
 }
 
+func TestUpdateRefs_EmptyRepoFlag_NoUpdateRefsInRepo_NoOp(t *testing.T) {
+	res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+		const email = "louhi-service-account@example.com"
+		workspace := t.TempDir()
+		mockExec, ctx := commandCollectorWithStubbedGit(ctx)
+		ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+		mDocker := mock_docker.NewClient(t)
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, buildImagesJSONFile), []byte(fakeBuildImageJSON), 0666))
+
+		err := updateRefs(ctx, mDocker, "", workspace, email, "", "", "", "")
+		require.NoError(t, err)
+		assert.Empty(t, mockExec.Commands())
+		return nil
+	})
+	require.Empty(t, res.Errors)
+	require.Empty(t, res.Exceptions)
+}
+
+func TestUpdateRefs_EmptyRepoFlag_UsesUpdateRefsInRepoFromJSON(t *testing.T) {
+	res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+		const targetRepo = "https://skia.googlesource.com/buildbot.git"
+		const email = "louhi-service-account@example.com"
+		const hashEnvoy = "sha256:0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff"
+		const hashDebugger = "sha256:22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111"
+		const fakeChangeID = "Change-Id: Ib5e0a9a6f10910d8514b800252f106edd314dec3"
+
+		workspace := t.TempDir()
+		var checkoutDir string
+		mockExec, ctx := commandCollectorWithStubbedGit(ctx, useFakeCheckout(t), gitHasDiffs(), gitMatcher(func(cmd *exec.Command) error {
+			if len(cmd.Args) == 2 && cmd.Args[0] == "checkout" {
+				checkoutDir = cmd.Dir
+			}
+			return nil
+		}))
+		ctx = td.WithExecRunFn(ctx, mockExec.Run)
+		ctx = rubberstamper.WithDeterministicChangeID(ctx, fakeChangeID)
+		ctx = context.WithValue(ctx, now.ContextKey, time.Date(2023, time.July, 1, 2, 3, 4, 0, time.UTC))
+		ctx = auth_steps.WithTokenSource(ctx, FakeTokenSource(time.Date(2023, time.July, 1, 2, 33, 4, 0, time.UTC)))
+
+		mDocker := mock_docker.NewClient(t)
+		mDocker.On("GetManifest", testutils.AnyContext, "gcr.io", "skia-public/envoy_skia_org", "tag-1").
+			Return(&docker.Manifest{Digest: hashEnvoy}, nil)
+		mDocker.On("GetManifest", testutils.AnyContext, "gcr.io", "skia-public/debugger-app-base", "tag-1").
+			Return(&docker.Manifest{Digest: hashDebugger}, nil)
+
+		const jsonWithRepo = `{"images":[` +
+			`{"image":"gcr.io/skia-public/envoy_skia_org","tag":"tag-1"},` +
+			`{"image":"gcr.io/skia-public/debugger-app-base","tag":"tag-1"}` +
+			`],"update_refs_in_repo":"https://skia.googlesource.com/buildbot.git"}`
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, buildImagesJSONFile), []byte(jsonWithRepo), 0666))
+
+		err := updateRefs(ctx, mDocker, "", workspace, email, "", "", "", "")
+		require.NoError(t, err)
+
+		exec_testutils.AssertCommandsMatch(t, [][]string{
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "config", "--global", "http.cookiefile", "/tmp/.gitcookies"},
+			{fakeGitPath, "config", "--global", "user.email", email},
+			{fakeGitPath, "config", "--global", "user.name", "louhi-service-account"},
+			{fakeGitPath, "config", "--list", "--show-origin"},
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "init"},
+			{fakeGitPath, "remote", "add", "origin", targetRepo},
+			{fakeGitPath, "fetch", "--depth=1", "origin", "refs/heads/main"},
+			{fakeGitPath, "checkout", "FETCH_HEAD"},
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "checkout", "-b", "update", "-t", "origin/main"},
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "diff", "--name-only", "HEAD"},
+			{fakeGitPath, "commit", "-a", "-m", `Update envoy_skia_org, debugger-app-base
+
+Change-Id: Ib5e0a9a6f10910d8514b800252f106edd314dec3`},
+			{fakeGitPath, "push", "origin", "HEAD:refs/for/main%ready,notify=OWNER_REVIEWERS,l=Auto-Submit+1,r=rubber-stamper@appspot.gserviceaccount.com"},
+		}, mockExec.Commands())
+
+		require.NotEmpty(t, checkoutDir)
+		assertFileMatches(t, filepath.Join(checkoutDir, "nested", "Dockerfile"), 0744, `
+FROM gcr.io/skia-public/envoy_skia_org@`+hashEnvoy+`
+
+FROM gcr.io/skia-public/debugger-app-base@`+hashDebugger+`
+`)
+		return nil
+	})
+	require.Empty(t, res.Errors)
+	require.Empty(t, res.Exceptions)
+}
+
+func TestUpdateRefs_ConflictingRepoFlagAndJSON_Fails(t *testing.T) {
+	res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+		const explicitRepo = "https://skia.googlesource.com/override-repo.git"
+		const email = "louhi-service-account@example.com"
+
+		workspace := t.TempDir()
+		mockExec, ctx := commandCollectorWithStubbedGit(ctx)
+		ctx = td.WithExecRunFn(ctx, mockExec.Run)
+
+		mDocker := mock_docker.NewClient(t)
+
+		const jsonWithOtherRepo = `{"images":[` +
+			`{"image":"gcr.io/skia-public/envoy_skia_org","tag":"tag-1"}` +
+			`],"update_refs_in_repo":"https://skia.googlesource.com/other-repo.git"}`
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, buildImagesJSONFile), []byte(jsonWithOtherRepo), 0666))
+
+		err := updateRefs(ctx, mDocker, explicitRepo, workspace, email, "", "", "", "")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "conflicts with update_refs_in_repo")
+		assert.Empty(t, mockExec.Commands())
+		return nil
+	})
+	require.Empty(t, res.Errors)
+	require.Empty(t, res.Exceptions)
+}
+
+func TestUpdateRefs_MatchingRepoFlagAndJSON_Succeeds(t *testing.T) {
+	res := td.RunTestSteps(t, false, func(ctx context.Context) error {
+		const targetRepo = "https://skia.googlesource.com/buildbot.git"
+		const email = "louhi-service-account@example.com"
+		const hashEnvoy = "sha256:0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff"
+		const hashDebugger = "sha256:22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111"
+		const fakeChangeID = "Change-Id: Ib5e0a9a6f10910d8514b800252f106edd314dec3"
+
+		workspace := t.TempDir()
+		mockExec, ctx := commandCollectorWithStubbedGit(ctx, useFakeCheckout(t), gitHasDiffs())
+		ctx = td.WithExecRunFn(ctx, mockExec.Run)
+		ctx = rubberstamper.WithDeterministicChangeID(ctx, fakeChangeID)
+		ctx = context.WithValue(ctx, now.ContextKey, time.Date(2023, time.July, 1, 2, 3, 4, 0, time.UTC))
+		ctx = auth_steps.WithTokenSource(ctx, FakeTokenSource(time.Date(2023, time.July, 1, 2, 33, 4, 0, time.UTC)))
+
+		mDocker := mock_docker.NewClient(t)
+		mDocker.On("GetManifest", testutils.AnyContext, "gcr.io", "skia-public/envoy_skia_org", "tag-1").
+			Return(&docker.Manifest{Digest: hashEnvoy}, nil)
+		mDocker.On("GetManifest", testutils.AnyContext, "gcr.io", "skia-public/debugger-app-base", "tag-1").
+			Return(&docker.Manifest{Digest: hashDebugger}, nil)
+
+		const jsonWithMatchingRepo = `{"images":[` +
+			`{"image":"gcr.io/skia-public/envoy_skia_org","tag":"tag-1"},` +
+			`{"image":"gcr.io/skia-public/debugger-app-base","tag":"tag-1"}` +
+			`],"update_refs_in_repo":"https://skia.googlesource.com/buildbot.git"}`
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, buildImagesJSONFile), []byte(jsonWithMatchingRepo), 0666))
+
+		err := updateRefs(ctx, mDocker, targetRepo, workspace, email, "", "", "", "")
+		require.NoError(t, err)
+
+		exec_testutils.AssertCommandsMatch(t, [][]string{
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "config", "--global", "http.cookiefile", "/tmp/.gitcookies"},
+			{fakeGitPath, "config", "--global", "user.email", email},
+			{fakeGitPath, "config", "--global", "user.name", "louhi-service-account"},
+			{fakeGitPath, "config", "--list", "--show-origin"},
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "init"},
+			{fakeGitPath, "remote", "add", "origin", targetRepo},
+			{fakeGitPath, "fetch", "--depth=1", "origin", "refs/heads/main"},
+			{fakeGitPath, "checkout", "FETCH_HEAD"},
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "checkout", "-b", "update", "-t", "origin/main"},
+			{fakeGitPath, "--version"},
+			{fakeGitPath, "diff", "--name-only", "HEAD"},
+			{fakeGitPath, "commit", "-a", "-m", `Update envoy_skia_org, debugger-app-base
+
+Change-Id: Ib5e0a9a6f10910d8514b800252f106edd314dec3`},
+			{fakeGitPath, "push", "origin", "HEAD:refs/for/main%ready,notify=OWNER_REVIEWERS,l=Auto-Submit+1,r=rubber-stamper@appspot.gserviceaccount.com"},
+		}, mockExec.Commands())
+		return nil
+	})
+	require.Empty(t, res.Errors)
+	require.Empty(t, res.Exceptions)
+}
+
 func assertFileMatches(t *testing.T, fpath string, expectedMode os.FileMode, expectedContents string) {
 	stat, err := os.Stat(fpath)
 	// The "other" mode mids aren't preserved on all platforms - probably related to umask.

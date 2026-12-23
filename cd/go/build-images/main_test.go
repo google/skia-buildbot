@@ -261,6 +261,101 @@ func TestApp_BuildBazelAlias(t *testing.T) {
 	assert.Same(t, primary, alias)
 }
 
+func TestApp_RunAndUpdateReferencesFlags(t *testing.T) {
+	app := newApp()
+
+	runCmd := app.Command("run")
+	require.NotNil(t, runCmd)
+	var configFlag *cli.StringFlag
+	var buildFlag *cli.StringFlag
+	for _, f := range runCmd.Flags {
+		if sf, ok := f.(*cli.StringFlag); ok {
+			switch sf.Name {
+			case flagConfig:
+				configFlag = sf
+			case flagBuild:
+				buildFlag = sf
+			}
+		}
+	}
+	require.NotNil(t, configFlag)
+	assert.Empty(t, configFlag.Value)
+	assert.True(t, configFlag.Required)
+	require.NotNil(t, buildFlag)
+	assert.True(t, buildFlag.Required)
+
+	updateCmd := app.Command("update-references")
+	require.NotNil(t, updateCmd)
+	var repoFlag *cli.StringFlag
+	for _, f := range updateCmd.Flags {
+		if sf, ok := f.(*cli.StringFlag); ok && sf.Name == flagRepo {
+			repoFlag = sf
+			break
+		}
+	}
+	require.NotNil(t, repoFlag)
+	assert.False(t, repoFlag.Required)
+
+	t.Run("run parses required --config and --build flags", func(t *testing.T) {
+		var gotConfig string
+		var gotBuild string
+		app := newApp()
+		app.Command("run").Action = func(c *cli.Context) error {
+			gotConfig = c.String(flagConfig)
+			gotBuild = c.String(flagBuild)
+			return nil
+		}
+		err := app.RunContext(context.Background(), []string{
+			"build-images", "run",
+			"--commit=1234567",
+			"--repo=https://skia.googlesource.com/buildbot.git",
+			"--workspace=/tmp/ws",
+			"--user=louhi",
+			"--email=bot@example.com",
+			"--config=cd/builds.yaml",
+			"--build=helloworld",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "cd/builds.yaml", gotConfig)
+		assert.Equal(t, "helloworld", gotBuild)
+	})
+
+	t.Run("run rejects missing --config flag", func(t *testing.T) {
+		app := newApp()
+		app.Command("run").Action = func(c *cli.Context) error {
+			return nil
+		}
+		err := app.RunContext(context.Background(), []string{
+			"build-images", "run",
+			"--commit=1234567",
+			"--repo=https://skia.googlesource.com/buildbot.git",
+			"--workspace=/tmp/ws",
+			"--user=louhi",
+			"--email=bot@example.com",
+			"--build=helloworld",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "config")
+	})
+
+	t.Run("update-references accepts omitted --repo flag", func(t *testing.T) {
+		var gotRepo string
+		app := newApp()
+		app.Command("update-references").Action = func(c *cli.Context) error {
+			gotRepo = c.String(flagRepo)
+			return nil
+		}
+		err := app.RunContext(context.Background(), []string{
+			"build-images", "update-references",
+			"--workspace=/tmp/ws",
+			"--user=louhi",
+			"--email=bot@example.com",
+		})
+		require.NoError(t, err)
+		assert.Empty(t, gotRepo)
+	})
+}
+
 func TestNewCLDedupOptions(t *testing.T) {
 	ts := FakeTokenSource(time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC))
 
