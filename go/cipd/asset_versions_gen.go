@@ -6,7 +6,7 @@ var PACKAGES = map[string]*Package{
 	"infra/3pp/tools/cpython3/${platform}": {
 		Path:    ".",
 		Name:    "infra/3pp/tools/cpython3/${platform}",
-		Version: "version:3@3.14.11.chromium.7",
+		Version: "version:3@3.14.11.chromium.8",
 	},
 	"infra/3pp/tools/git/${platform}": {
 		Path:    ".",
