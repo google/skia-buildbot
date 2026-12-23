@@ -11,6 +11,13 @@ import { AutoRollMiniStatus } from './rpc';
 const lastCheckInTooOldThresholdMs = 12 * 60 * 60 * 1000; // 12 hours.
 
 /**
+ * HideOutdatedRollersThresholdMs is the threshold after which a roller is
+ * considered inactive: it is hidden from the default unfiltered table and
+ * eligible to be deleted from the UI.
+ */
+export const HideOutdatedRollersThresholdMs = 7 * 24 * 60 * 60 * 1000; // 7 days.
+
+/**
  * checkInTimesAddedAt is the approximate Date at which timestamps were added to
  * the autoroller status check-ins. It is used in case a roller has not checked
  * in since before the timestamps were added.
@@ -48,6 +55,19 @@ export function LastCheckInMessage(st: AutoRollMiniStatus | null | undefined): s
     return `last checked in ${diffDate(lastedCheckedIn, now)} ago`;
   }
   return '';
+}
+
+/**
+ * IsOutdated returns true if the roller has not checked in for longer than
+ * HideOutdatedRollersThresholdMs.
+ */
+export function IsOutdated(st: AutoRollMiniStatus | null | undefined): boolean {
+  if (!st) {
+    return false;
+  }
+  const lastCheckedIn = GetLastCheckInTime(st).getTime();
+  const now = new Date().getTime();
+  return now - lastCheckedIn > HideOutdatedRollersThresholdMs;
 }
 
 /**

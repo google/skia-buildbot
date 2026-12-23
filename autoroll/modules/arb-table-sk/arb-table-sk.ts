@@ -21,14 +21,7 @@ import {
   GetRollersResponse,
   Mode,
 } from '../rpc';
-import { GetLastCheckInTime, LastCheckInSpan } from '../utils';
-
-/**
- * hideOutdatedRollersThreshold is the threshold at which we'll stop displaying
- * a roller in the table by default. It can still be found if the user provides
- * their own filter or if they visit the roller's status page directly.
- */
-const hideOutdatedRollersThreshold = 7 * 24 * 60 * 60 * 1000; // 7 days.
+import { IsOutdated, LastCheckInSpan } from '../utils';
 
 class State {
   filter: string = ''; // Regular expression used to filter rollers.
@@ -150,15 +143,8 @@ export class ARBTableSk extends ElementSk {
       );
     } else {
       // If no filter was provided, filter out any rollers which have not
-      // checked in for longer than hideOutdatedRollersThreshold.
-      this.filtered = this.rollers.filter((st: AutoRollMiniStatus) => {
-        const lastCheckedIn = GetLastCheckInTime(st).getTime();
-        const now = new Date().getTime();
-        if (now - lastCheckedIn > hideOutdatedRollersThreshold) {
-          return false;
-        }
-        return true;
-      });
+      // checked in for longer than HideOutdatedRollersThresholdMs.
+      this.filtered = this.rollers.filter((st: AutoRollMiniStatus) => !IsOutdated(st));
     }
     this._render();
   }

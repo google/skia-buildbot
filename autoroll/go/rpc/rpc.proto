@@ -30,6 +30,8 @@ service AutoRollService {
   rpc CreateManualRoll(CreateManualRollRequest) returns (CreateManualRollResponse);
   // Unthrottle clears any throttling of the roller, allowing it to roll again.
   rpc Unthrottle(UnthrottleRequest) returns (UnthrottleResponse);
+  // DeleteRoller removes a roller's config from the database.
+  rpc DeleteRoller(DeleteRollerRequest) returns (DeleteRollerResponse);
 }
 
 // Mode describes the valid operating modes of an autoroller.
@@ -521,3 +523,12 @@ message CleanupRequest {
   // justification is the reason that cleanup was requested.
   string justification = 4;
 }
+
+// DeleteRollerRequest is a request to DeleteRoller.
+message DeleteRollerRequest {
+  // roller_id is the unique identifier of the autoroller to delete.
+  string roller_id = 1;
+}
+
+// DeleteRollerResponse is a response returned by DeleteRoller.
+message DeleteRollerResponse {}

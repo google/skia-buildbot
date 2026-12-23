@@ -44,7 +44,7 @@ import {
   TryJob,
   TryJob_Result,
 } from '../rpc';
-import { LastCheckInSpan } from '../utils';
+import { IsOutdated, LastCheckInSpan } from '../utils';
 import { Status } from '../../../infra-sk/modules/json';
 
 interface RecentRoll {
@@ -177,6 +177,23 @@ export class ARBStatusSk extends ElementSk {
                 : html``
             }
             ${LastCheckInSpan(ele.status?.miniStatus)}
+            ${
+              IsOutdated(ele.status?.miniStatus)
+                ? html`
+                    <button
+                      id="deleteRollerBtn"
+                      @click="${() => {
+                        ele.deleteRollerDialog();
+                      }}"
+                      ?disabled="${!ele.editRights || ele.deleteRollerPending}"
+                      title="${ele.editRights
+                        ? 'Delete this stale roller from the autoroll frontend.'
+                        : ele.pleaseLoginMsg}">
+                      Delete Roller
+                    </button>
+                  `
+                : html``
+            }
           </td>
         </tr>
         ${
@@ -602,7 +619,30 @@ export class ARBStatusSk extends ElementSk {
     ele.requestCleanup(true);
   }}">Submit</button>
 </dialog>
+  <dialog id="deleteRollerDialog" class="surface-themes-sk">
+    <h2>Delete Roller</h2>
+    <p>Are you sure you want to delete <b>${ele.roller}</b>?</p>
+    <p>
+      This removes the roller from the autoroll frontend. Historical data is preserved, and if the
+      roller is still running it will reappear when restarted.
+    </p>
+    <button
+      @click="${() => {
+        ele.deleteRoller(false);
+      }}">
+      Cancel
+    </button>
+    <button
+      id="confirmDeleteRollerBtn"
+      @click="${() => {
+        ele.deleteRoller(true);
+      }}">
+      Delete
+    </button>
+  </dialog>
 `;
+
+  private deleteRollerPending: boolean = false;
 
   private requestCleanupPending: boolean = false;
 
@@ -648,6 +688,14 @@ export class ARBStatusSk extends ElementSk {
       this._render();
     });
     this.reload();
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this.timeout) {
+      window.clearTimeout(this.timeout);
+      this.timeout = 0;
+    }
   }
 
   get roller() {
@@ -758,6 +806,41 @@ export class ARBStatusSk extends ElementSk {
         () => {
           this.strategyChangePending = false;
           batchSizeInput.value = String(this.effectiveBatchSize(this.status?.strategy));
+          this._render();
+        }
+      );
+  }
+
+  navigateHome = (): void => {
+    window.location.href = '/';
+  };
+
+  private deleteRollerDialog() {
+    $$<HTMLDialogElement>('#deleteRollerDialog', this)!.showModal();
+  }
+
+  private deleteRoller(submit: boolean) {
+    $$<HTMLDialogElement>('#deleteRollerDialog', this)!.close();
+    if (!submit) {
+      return;
+    }
+    this.deleteRollerPending = true;
+    this._render();
+    this.rpc
+      .deleteRoller({
+        rollerId: this.roller,
+      })
+      .then(
+        () => {
+          this.deleteRollerPending = false;
+          if (this.timeout) {
+            window.clearTimeout(this.timeout);
+            this.timeout = 0;
+          }
+          this.navigateHome();
+        },
+        () => {
+          this.deleteRollerPending = false;
           this._render();
         }
       );
@@ -1000,6 +1083,10 @@ export class ARBStatusSk extends ElementSk {
   private resetTimeout() {
     if (this.timeout) {
       window.clearTimeout(this.timeout);
+      this.timeout = 0;
+    }
+    if (!this.isConnected) {
+      return;
     }
     if (this.refreshInterval > 0) {
       this.timeout = window.setTimeout(() => {

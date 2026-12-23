@@ -1,4 +1,4 @@
-load("//infra-sk:index.bzl", "sk_demo_page_server", "sk_element", "sk_page")
+load("//infra-sk:index.bzl", "karma_test", "sk_demo_page_server", "sk_element", "sk_page")
 
 sk_element(
     name = "arb-status-sk",
@@ -55,4 +55,19 @@ sk_page(
 sk_demo_page_server(
     name = "demo_page_server",
     sk_page = ":arb-status-sk-demo",
+)
+
+karma_test(
+    name = "arb-status-sk_test",
+    src = "arb-status-sk_test.ts",
+    deps = [
+        ":arb-status-sk",
+        "//:node_modules/@types/chai",
+        "//:node_modules/chai",
+        "//:node_modules/fetch-mock",
+        "//autoroll/modules/rpc:index_ts_lib",
+        "//infra-sk/modules:test_util_ts_lib",
+        "//infra-sk/modules/alogin-sk",
+        "//infra-sk/modules/json:index_ts_lib",
+    ],
 )

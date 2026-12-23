@@ -4,6 +4,8 @@ import {
   AutoRollStatus,
   CreateManualRollRequest,
   CreateManualRollResponse,
+  DeleteRollerRequest,
+  DeleteRollerResponse,
   GetMiniStatusRequest,
   GetMiniStatusResponse,
   GetModeHistoryRequest,
@@ -211,6 +213,10 @@ class FakeAutoRollService implements AutoRollService {
   }
 
   unthrottle(_: UnthrottleRequest): Promise<UnthrottleResponse> {
+    return Promise.resolve({});
+  }
+
+  deleteRoller(_: DeleteRollerRequest): Promise<DeleteRollerResponse> {
     return Promise.resolve({});
   }
 

@@ -767,6 +767,31 @@ const JSONToCleanupRequest = (m: CleanupRequestJSON): CleanupRequest => {
   };
 };
 
+export interface DeleteRollerRequest {
+  rollerId: string;
+}
+
+interface DeleteRollerRequestJSON {
+  roller_id?: string;
+}
+
+const DeleteRollerRequestToJSON = (m: DeleteRollerRequest): DeleteRollerRequestJSON => {
+  return {
+    roller_id: m.rollerId,
+  };
+};
+
+export interface DeleteRollerResponse {
+}
+
+interface DeleteRollerResponseJSON {
+}
+
+const JSONToDeleteRollerResponse = (m: DeleteRollerResponseJSON): DeleteRollerResponse => {
+  return {
+  };
+};
+
 export interface AutoRollService {
   addCleanupRequest: (addCleanupRequestRequest: AddCleanupRequestRequest) => Promise<AddCleanupRequestResponse>;
   getCleanupHistory: (getCleanupHistoryRequest: GetCleanupHistoryRequest) => Promise<GetCleanupHistoryResponse>;
@@ -780,6 +805,7 @@ export interface AutoRollService {
   getStrategyHistory: (getStrategyHistoryRequest: GetStrategyHistoryRequest) => Promise<GetStrategyHistoryResponse>;
   createManualRoll: (createManualRollRequest: CreateManualRollRequest) => Promise<CreateManualRollResponse>;
   unthrottle: (unthrottleRequest: UnthrottleRequest) => Promise<UnthrottleResponse>;
+  deleteRoller: (deleteRollerRequest: DeleteRollerRequest) => Promise<DeleteRollerResponse>;
 }
 
 export class AutoRollServiceClient implements AutoRollService {
@@ -973,6 +999,21 @@ export class AutoRollServiceClient implements AutoRollService {
       }
 
       return resp.json().then(JSONToUnthrottleResponse);
+    });
+  }
+
+  deleteRoller(deleteRollerRequest: DeleteRollerRequest): Promise<DeleteRollerResponse> {
+    const url = this.hostname + this.pathPrefix + "DeleteRoller";
+    let body: DeleteRollerRequest | DeleteRollerRequestJSON = deleteRollerRequest;
+    if (!this.writeCamelCase) {
+      body = DeleteRollerRequestToJSON(deleteRollerRequest);
+    }
+    return this.fetch(createTwirpRequest(url, body, this.optionsOverride)).then((resp) => {
+      if (!resp.ok) {
+        return throwTwirpError(resp);
+      }
+
+      return resp.json().then(JSONToDeleteRollerResponse);
     });
   }
 }

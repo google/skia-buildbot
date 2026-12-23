@@ -2755,6 +2755,89 @@ func (x *CleanupRequest) GetJustification() string {
 	return ""
 }
 
+// DeleteRollerRequest is a request to DeleteRoller.
+type DeleteRollerRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// roller_id is the unique identifier of the autoroller to delete.
+	RollerId      string `protobuf:"bytes,1,opt,name=roller_id,json=rollerId,proto3" json:"roller_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteRollerRequest) Reset() {
+	*x = DeleteRollerRequest{}
+	mi := &file_rpc_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteRollerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteRollerRequest) ProtoMessage() {}
+
+func (x *DeleteRollerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteRollerRequest.ProtoReflect.Descriptor instead.
+func (*DeleteRollerRequest) Descriptor() ([]byte, []int) {
+	return file_rpc_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *DeleteRollerRequest) GetRollerId() string {
+	if x != nil {
+		return x.RollerId
+	}
+	return ""
+}
+
+// DeleteRollerResponse is a response returned by DeleteRoller.
+type DeleteRollerResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteRollerResponse) Reset() {
+	*x = DeleteRollerResponse{}
+	mi := &file_rpc_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteRollerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteRollerResponse) ProtoMessage() {}
+
+func (x *DeleteRollerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteRollerResponse.ProtoReflect.Descriptor instead.
+func (*DeleteRollerResponse) Descriptor() ([]byte, []int) {
+	return file_rpc_proto_rawDescGZIP(), []int{35}
+}
+
 var File_rpc_proto protoreflect.FileDescriptor
 
 const file_rpc_proto_rawDesc = "" +
@@ -2951,7 +3034,10 @@ const file_rpc_proto_rawDesc = "" +
 	"\rneeds_cleanup\x18\x01 \x01(\bR\fneedsCleanup\x12\x12\n" +
 	"\x04user\x18\x02 \x01(\tR\x04user\x128\n" +
 	"\ttimestamp\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12$\n" +
-	"\rjustification\x18\x04 \x01(\tR\rjustification*:\n" +
+	"\rjustification\x18\x04 \x01(\tR\rjustification\"2\n" +
+	"\x13DeleteRollerRequest\x12\x1b\n" +
+	"\troller_id\x18\x01 \x01(\tR\brollerId\"\x16\n" +
+	"\x14DeleteRollerResponse*:\n" +
 	"\x04Mode\x12\v\n" +
 	"\aRUNNING\x10\x00\x12\v\n" +
 	"\aSTOPPED\x10\x01\x12\v\n" +
@@ -2961,7 +3047,7 @@ const file_rpc_proto_rawDesc = "" +
 	"\x05BATCH\x10\x00\x12\v\n" +
 	"\aN_BATCH\x10\x01\x12\n" +
 	"\n" +
-	"\x06SINGLE\x10\x022\xb7\b\n" +
+	"\x06SINGLE\x10\x022\x8e\t\n" +
 	"\x0fAutoRollService\x12d\n" +
 	"\x11AddCleanupRequest\x12&.autoroll.rpc.AddCleanupRequestRequest\x1a'.autoroll.rpc.AddCleanupRequestResponse\x12d\n" +
 	"\x11GetCleanupHistory\x12&.autoroll.rpc.GetCleanupHistoryRequest\x1a'.autoroll.rpc.GetCleanupHistoryResponse\x12O\n" +
@@ -2976,7 +3062,8 @@ const file_rpc_proto_rawDesc = "" +
 	"\x12GetStrategyHistory\x12'.autoroll.rpc.GetStrategyHistoryRequest\x1a(.autoroll.rpc.GetStrategyHistoryResponse\x12a\n" +
 	"\x10CreateManualRoll\x12%.autoroll.rpc.CreateManualRollRequest\x1a&.autoroll.rpc.CreateManualRollResponse\x12O\n" +
 	"\n" +
-	"Unthrottle\x12\x1f.autoroll.rpc.UnthrottleRequest\x1a .autoroll.rpc.UnthrottleResponseB#Z!go.skia.org/infra/autoroll/go/rpcb\x06proto3"
+	"Unthrottle\x12\x1f.autoroll.rpc.UnthrottleRequest\x1a .autoroll.rpc.UnthrottleResponse\x12U\n" +
+	"\fDeleteRoller\x12!.autoroll.rpc.DeleteRollerRequest\x1a\".autoroll.rpc.DeleteRollerResponseB#Z!go.skia.org/infra/autoroll/go/rpcb\x06proto3"
 
 var (
 	file_rpc_proto_rawDescOnce sync.Once
@@ -2991,7 +3078,7 @@ func file_rpc_proto_rawDescGZIP() []byte {
 }
 
 var file_rpc_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
-var file_rpc_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_rpc_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_rpc_proto_goTypes = []any{
 	(Mode)(0),                          // 0: autoroll.rpc.Mode
 	(Strategy)(0),                      // 1: autoroll.rpc.Strategy
@@ -3034,27 +3121,29 @@ var file_rpc_proto_goTypes = []any{
 	(*GetCleanupHistoryRequest)(nil),   // 38: autoroll.rpc.GetCleanupHistoryRequest
 	(*GetCleanupHistoryResponse)(nil),  // 39: autoroll.rpc.GetCleanupHistoryResponse
 	(*CleanupRequest)(nil),             // 40: autoroll.rpc.CleanupRequest
-	(*timestamppb.Timestamp)(nil),      // 41: google.protobuf.Timestamp
+	(*DeleteRollerRequest)(nil),        // 41: autoroll.rpc.DeleteRollerRequest
+	(*DeleteRollerResponse)(nil),       // 42: autoroll.rpc.DeleteRollerResponse
+	(*timestamppb.Timestamp)(nil),      // 43: google.protobuf.Timestamp
 }
 var file_rpc_proto_depIdxs = []int32{
 	0,  // 0: autoroll.rpc.AutoRollMiniStatus.mode:type_name -> autoroll.rpc.Mode
-	41, // 1: autoroll.rpc.AutoRollMiniStatus.timestamp:type_name -> google.protobuf.Timestamp
-	41, // 2: autoroll.rpc.AutoRollMiniStatus.last_successful_roll_timestamp:type_name -> google.protobuf.Timestamp
+	43, // 1: autoroll.rpc.AutoRollMiniStatus.timestamp:type_name -> google.protobuf.Timestamp
+	43, // 2: autoroll.rpc.AutoRollMiniStatus.last_successful_roll_timestamp:type_name -> google.protobuf.Timestamp
 	3,  // 3: autoroll.rpc.TryJob.status:type_name -> autoroll.rpc.TryJob.Status
 	2,  // 4: autoroll.rpc.TryJob.result:type_name -> autoroll.rpc.TryJob.Result
 	4,  // 5: autoroll.rpc.AutoRollCL.result:type_name -> autoroll.rpc.AutoRollCL.Result
-	41, // 6: autoroll.rpc.AutoRollCL.created:type_name -> google.protobuf.Timestamp
-	41, // 7: autoroll.rpc.AutoRollCL.modified:type_name -> google.protobuf.Timestamp
+	43, // 6: autoroll.rpc.AutoRollCL.created:type_name -> google.protobuf.Timestamp
+	43, // 7: autoroll.rpc.AutoRollCL.modified:type_name -> google.protobuf.Timestamp
 	8,  // 8: autoroll.rpc.AutoRollCL.try_jobs:type_name -> autoroll.rpc.TryJob
-	41, // 9: autoroll.rpc.Revision.time:type_name -> google.protobuf.Timestamp
+	43, // 9: autoroll.rpc.Revision.time:type_name -> google.protobuf.Timestamp
 	0,  // 10: autoroll.rpc.AutoRollConfig.valid_modes:type_name -> autoroll.rpc.Mode
 	0,  // 11: autoroll.rpc.ModeChange.mode:type_name -> autoroll.rpc.Mode
-	41, // 12: autoroll.rpc.ModeChange.time:type_name -> google.protobuf.Timestamp
+	43, // 12: autoroll.rpc.ModeChange.time:type_name -> google.protobuf.Timestamp
 	1,  // 13: autoroll.rpc.StrategyChange.strategy:type_name -> autoroll.rpc.Strategy
-	41, // 14: autoroll.rpc.StrategyChange.time:type_name -> google.protobuf.Timestamp
+	43, // 14: autoroll.rpc.StrategyChange.time:type_name -> google.protobuf.Timestamp
 	5,  // 15: autoroll.rpc.ManualRoll.result:type_name -> autoroll.rpc.ManualRoll.Result
 	6,  // 16: autoroll.rpc.ManualRoll.status:type_name -> autoroll.rpc.ManualRoll.Status
-	41, // 17: autoroll.rpc.ManualRoll.timestamp:type_name -> google.protobuf.Timestamp
+	43, // 17: autoroll.rpc.ManualRoll.timestamp:type_name -> google.protobuf.Timestamp
 	7,  // 18: autoroll.rpc.AutoRollStatus.mini_status:type_name -> autoroll.rpc.AutoRollMiniStatus
 	11, // 19: autoroll.rpc.AutoRollStatus.config:type_name -> autoroll.rpc.AutoRollConfig
 	12, // 20: autoroll.rpc.AutoRollStatus.mode:type_name -> autoroll.rpc.ModeChange
@@ -3064,7 +3153,7 @@ var file_rpc_proto_depIdxs = []int32{
 	9,  // 24: autoroll.rpc.AutoRollStatus.last_roll:type_name -> autoroll.rpc.AutoRollCL
 	9,  // 25: autoroll.rpc.AutoRollStatus.recent_rolls:type_name -> autoroll.rpc.AutoRollCL
 	14, // 26: autoroll.rpc.AutoRollStatus.manual_rolls:type_name -> autoroll.rpc.ManualRoll
-	41, // 27: autoroll.rpc.AutoRollStatus.throttled_until:type_name -> google.protobuf.Timestamp
+	43, // 27: autoroll.rpc.AutoRollStatus.throttled_until:type_name -> google.protobuf.Timestamp
 	40, // 28: autoroll.rpc.AutoRollStatus.cleanup_requested:type_name -> autoroll.rpc.CleanupRequest
 	7,  // 29: autoroll.rpc.GetRollersResponse.rollers:type_name -> autoroll.rpc.AutoRollMiniStatus
 	9,  // 30: autoroll.rpc.GetRollsResponse.rolls:type_name -> autoroll.rpc.AutoRollCL
@@ -3079,7 +3168,7 @@ var file_rpc_proto_depIdxs = []int32{
 	14, // 39: autoroll.rpc.CreateManualRollResponse.roll:type_name -> autoroll.rpc.ManualRoll
 	15, // 40: autoroll.rpc.AddCleanupRequestResponse.status:type_name -> autoroll.rpc.AutoRollStatus
 	40, // 41: autoroll.rpc.GetCleanupHistoryResponse.history:type_name -> autoroll.rpc.CleanupRequest
-	41, // 42: autoroll.rpc.CleanupRequest.timestamp:type_name -> google.protobuf.Timestamp
+	43, // 42: autoroll.rpc.CleanupRequest.timestamp:type_name -> google.protobuf.Timestamp
 	36, // 43: autoroll.rpc.AutoRollService.AddCleanupRequest:input_type -> autoroll.rpc.AddCleanupRequestRequest
 	38, // 44: autoroll.rpc.AutoRollService.GetCleanupHistory:input_type -> autoroll.rpc.GetCleanupHistoryRequest
 	16, // 45: autoroll.rpc.AutoRollService.GetRollers:input_type -> autoroll.rpc.GetRollersRequest
@@ -3092,20 +3181,22 @@ var file_rpc_proto_depIdxs = []int32{
 	30, // 52: autoroll.rpc.AutoRollService.GetStrategyHistory:input_type -> autoroll.rpc.GetStrategyHistoryRequest
 	32, // 53: autoroll.rpc.AutoRollService.CreateManualRoll:input_type -> autoroll.rpc.CreateManualRollRequest
 	34, // 54: autoroll.rpc.AutoRollService.Unthrottle:input_type -> autoroll.rpc.UnthrottleRequest
-	37, // 55: autoroll.rpc.AutoRollService.AddCleanupRequest:output_type -> autoroll.rpc.AddCleanupRequestResponse
-	39, // 56: autoroll.rpc.AutoRollService.GetCleanupHistory:output_type -> autoroll.rpc.GetCleanupHistoryResponse
-	17, // 57: autoroll.rpc.AutoRollService.GetRollers:output_type -> autoroll.rpc.GetRollersResponse
-	19, // 58: autoroll.rpc.AutoRollService.GetRolls:output_type -> autoroll.rpc.GetRollsResponse
-	21, // 59: autoroll.rpc.AutoRollService.GetMiniStatus:output_type -> autoroll.rpc.GetMiniStatusResponse
-	23, // 60: autoroll.rpc.AutoRollService.GetStatus:output_type -> autoroll.rpc.GetStatusResponse
-	25, // 61: autoroll.rpc.AutoRollService.SetMode:output_type -> autoroll.rpc.SetModeResponse
-	27, // 62: autoroll.rpc.AutoRollService.GetModeHistory:output_type -> autoroll.rpc.GetModeHistoryResponse
-	29, // 63: autoroll.rpc.AutoRollService.SetStrategy:output_type -> autoroll.rpc.SetStrategyResponse
-	31, // 64: autoroll.rpc.AutoRollService.GetStrategyHistory:output_type -> autoroll.rpc.GetStrategyHistoryResponse
-	33, // 65: autoroll.rpc.AutoRollService.CreateManualRoll:output_type -> autoroll.rpc.CreateManualRollResponse
-	35, // 66: autoroll.rpc.AutoRollService.Unthrottle:output_type -> autoroll.rpc.UnthrottleResponse
-	55, // [55:67] is the sub-list for method output_type
-	43, // [43:55] is the sub-list for method input_type
+	41, // 55: autoroll.rpc.AutoRollService.DeleteRoller:input_type -> autoroll.rpc.DeleteRollerRequest
+	37, // 56: autoroll.rpc.AutoRollService.AddCleanupRequest:output_type -> autoroll.rpc.AddCleanupRequestResponse
+	39, // 57: autoroll.rpc.AutoRollService.GetCleanupHistory:output_type -> autoroll.rpc.GetCleanupHistoryResponse
+	17, // 58: autoroll.rpc.AutoRollService.GetRollers:output_type -> autoroll.rpc.GetRollersResponse
+	19, // 59: autoroll.rpc.AutoRollService.GetRolls:output_type -> autoroll.rpc.GetRollsResponse
+	21, // 60: autoroll.rpc.AutoRollService.GetMiniStatus:output_type -> autoroll.rpc.GetMiniStatusResponse
+	23, // 61: autoroll.rpc.AutoRollService.GetStatus:output_type -> autoroll.rpc.GetStatusResponse
+	25, // 62: autoroll.rpc.AutoRollService.SetMode:output_type -> autoroll.rpc.SetModeResponse
+	27, // 63: autoroll.rpc.AutoRollService.GetModeHistory:output_type -> autoroll.rpc.GetModeHistoryResponse
+	29, // 64: autoroll.rpc.AutoRollService.SetStrategy:output_type -> autoroll.rpc.SetStrategyResponse
+	31, // 65: autoroll.rpc.AutoRollService.GetStrategyHistory:output_type -> autoroll.rpc.GetStrategyHistoryResponse
+	33, // 66: autoroll.rpc.AutoRollService.CreateManualRoll:output_type -> autoroll.rpc.CreateManualRollResponse
+	35, // 67: autoroll.rpc.AutoRollService.Unthrottle:output_type -> autoroll.rpc.UnthrottleResponse
+	42, // 68: autoroll.rpc.AutoRollService.DeleteRoller:output_type -> autoroll.rpc.DeleteRollerResponse
+	56, // [56:69] is the sub-list for method output_type
+	43, // [43:56] is the sub-list for method input_type
 	43, // [43:43] is the sub-list for extension type_name
 	43, // [43:43] is the sub-list for extension extendee
 	0,  // [0:43] is the sub-list for field type_name
@@ -3122,7 +3213,7 @@ func file_rpc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rpc_proto_rawDesc), len(file_rpc_proto_rawDesc)),
 			NumEnums:      7,
-			NumMessages:   34,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -7,6 +7,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	fmt "fmt"
 	"sort"
 	"testing"
@@ -689,6 +690,59 @@ func TestGetCleanupHistory(t *testing.T) {
 			},
 		},
 	}, res)
+}
+
+func TestDeleteRoller(t *testing.T) {
+	ctx, rollers, srv := setup(t)
+	roller1 := rollers["roller1"]
+	roller2 := rollers["roller2"]
+
+	req := &DeleteRollerRequest{
+		RollerId: "this roller doesn't exist",
+	}
+
+	// Check authorization.
+	ctx = alogin.FakeStatus(ctx, &notLoggedInStatus)
+	res, err := srv.DeleteRoller(ctx, req)
+	require.Nil(t, res)
+	require.EqualError(t, err, "twirp error permission_denied: \"\" is not an authorized editor")
+
+	ctx = alogin.FakeStatus(ctx, &viewerStatus)
+	res, err = srv.DeleteRoller(ctx, req)
+	require.Nil(t, res)
+	require.EqualError(t, err, "twirp error permission_denied: \"viewer@google.com\" is not an authorized editor")
+
+	// Check error for unknown roller.
+	ctx = alogin.FakeStatus(ctx, &editorStatus)
+	res, err = srv.DeleteRoller(ctx, req)
+	require.Nil(t, res)
+	require.EqualError(t, err, "twirp error not_found: Unknown roller")
+
+	req.RollerId = roller1.Cfg.RollerName
+	configMock := srv.configDB.(*config_db_mocks.DB)
+
+	// Keep roller in memory if configDB.Delete fails.
+	configMock.On("Delete", ctx, req.RollerId).Return(errors.New("delete failed")).Once()
+	res, err = srv.DeleteRoller(ctx, req)
+	require.Nil(t, res)
+	require.ErrorContains(t, err, "delete failed")
+	_, err = srv.GetRoller(req.RollerId)
+	require.NoError(t, err)
+
+	// Delete succeeds and immediately removes the roller from server state.
+	configMock.On("Delete", ctx, req.RollerId).Return(nil).Once()
+	res, err = srv.DeleteRoller(ctx, req)
+	require.NoError(t, err)
+	assertdeep.Equal(t, &DeleteRollerResponse{}, res)
+
+	_, err = srv.GetRoller(req.RollerId)
+	require.EqualError(t, err, "twirp error not_found: Unknown roller")
+	listResp, err := srv.GetRollers(ctx, &GetRollersRequest{})
+	require.NoError(t, err)
+	require.Len(t, listResp.Rollers, 1)
+	require.Equal(t, roller2.Cfg.RollerName, listResp.Rollers[0].RollerId)
+
+	configMock.AssertExpectations(t)
 }
 
 func TestConvertMiniStatus(t *testing.T) {

@@ -56,6 +56,7 @@ type AutoRollServer struct {
 	*twirp_auth2.AuthHelper
 	cancelPolling context.CancelFunc
 	cleanupDB     roller_cleanup.DB
+	configDB      db.DB
 	handler       http.Handler
 	manualRollDB  manual.DB
 	throttle      unthrottle.Throttle
@@ -80,6 +81,7 @@ func NewAutoRollServer(ctx context.Context, statusDB status.DB, configDB db.DB, 
 		AuthHelper:    twirp_auth2.New(),
 		cancelPolling: cancelPolling,
 		cleanupDB:     cleanupDB,
+		configDB:      configDB,
 		manualRollDB:  manualRollDB,
 		throttle:      throttle,
 		rollers:       rollers,
@@ -564,6 +566,27 @@ func (s *AutoRollServer) GetCleanupHistory(ctx context.Context, req *GetCleanupH
 	return &GetCleanupHistoryResponse{
 		History: rv,
 	}, nil
+}
+
+// DeleteRoller implements AutoRollRPCs.
+func (s *AutoRollServer) DeleteRoller(ctx context.Context, req *DeleteRollerRequest) (*DeleteRollerResponse, error) {
+	// Verify that the user has edit access.
+	user, err := s.GetEditor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Check that the roller exists.
+	if _, err := s.GetRoller(req.RollerId); err != nil {
+		return nil, err
+	}
+	if err := s.configDB.Delete(ctx, req.RollerId); err != nil {
+		return nil, skerr.Wrapf(err, "failed to delete config for roller %s", req.RollerId)
+	}
+	sklog.Infof("User %s deleted roller %s", user, req.RollerId)
+	s.rollersMtx.Lock()
+	delete(s.rollers, req.RollerId)
+	s.rollersMtx.Unlock()
+	return &DeleteRollerResponse{}, nil
 }
 
 // AutoRoller provides interactions with a single roller.
