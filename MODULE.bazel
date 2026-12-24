@@ -750,18 +750,18 @@ cipd.download_http(
     name = "vpython3",
     cipd_package = "infra/tools/luci/vpython3/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "4e708d8d677e67f65fc910b7a9b1aee34ce5ce6d111ffc14d4de8808bbf5bc4c",
-        "linux-arm64": "4321f5a13b77a291d2f0bb95b4591b524321f84b14b414c5d41062c72e823adb",
-        "mac-amd64": "0b7d8b59c463680feb9c16ea078d378822585b8174b5e613731e7cc7bee11d3a",
-        "mac-arm64": "74bc75b0a74401475b2de29d8d6e735cc78517fdab9730f41c03321ef29ab265",
-        "windows-amd64": "281cb615abd5c4748ad552aaf4bbc3ee27f5472f8ab5fd0c32617502d6bc6b81",
+        "linux-amd64": "8081d7f323b3776fdac2de2ff93051fca172123c79706c001e28afc2854da063",
+        "linux-arm64": "8d139beb3601c16c85b95d447750a1aa3fafdf1c95aa23ac1336326db2594233",
+        "mac-amd64": "0c3c1b4ec73f01fcfd12138e5ff82a7b69e3a62fb4c8ccac1970902f31d71854",
+        "mac-arm64": "fefdaab417eb4dfcacbd4845460066050b00d417349a57376c82db6184ec3e2b",
+        "windows-amd64": "91f83d78fd97981faf8be1f28796872bc140c6399725afe0917f8db1bb442119",
     },
     postinstall_cmds_posix = [
         "rm -rf 3.8 3.11/lib/python3.11/ensurepip",
         "rm -rf 3.11/bin/pip* 3.11/lib/python3.11/site-packages/pip*",
         "rm -rf 3.11/lib/python3.11/site-packages/setuptools* 3.11/lib/python3.11/site-packages/_distutils_hack 3.11/lib/python3.11/site-packages/distutils-precedence.pth",
     ],
-    tag = "git_revision:1890d9da0529b4b4872dcd1b4d28ba9bf4d6c494",
+    tag = "git_revision:ee2209063a7ed1bfdc3985953fbf5674b2199749",
 )
 use_repo(cipd, "vpython3_linux-amd64")
 
