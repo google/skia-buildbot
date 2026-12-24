@@ -116,7 +116,7 @@ var PACKAGES = map[string]*Package{
 	"skia/tools/command_wrapper/${platform}": {
 		Path:    ".",
 		Name:    "skia/tools/command_wrapper/${platform}",
-		Version: "git_revision:8d7cd21d5d37482a1b6134bccf78a712d075698a",
+		Version: "git_revision:7834bfc816e55ec8379fd9acb243a373b39a110d",
 	},
 	"skia/tools/goldctl/${platform}": {
 		Path:    ".",
