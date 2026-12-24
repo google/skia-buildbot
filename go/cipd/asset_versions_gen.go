@@ -21,7 +21,7 @@ var PACKAGES = map[string]*Package{
 	"infra/tools/git/${platform}": {
 		Path:    ".",
 		Name:    "infra/tools/git/${platform}",
-		Version: "git_revision:9320c62dfbf70f8a44ba9d9a2de58082da89a007",
+		Version: "git_revision:ee2209063a7ed1bfdc3985953fbf5674b2199749",
 	},
 	"infra/tools/luci-auth/${platform}": {
 		Path:    ".",
