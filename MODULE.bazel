@@ -811,13 +811,13 @@ cipd.download_http(
     name = "bazel_test_all",
     cipd_package = "skia/tools/bazel_test_all/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "66726c63ad201a9ade6c0061ddbad8ed0db6922aa4d8aea8a2fa03af443f33a4",
-        "linux-arm64": "c91559396d7c87119941a57d3d2927775c0cb85ec6bb45adc6147a1442c2ed0d",
-        "mac-amd64": "63025c6d1addbf8671cc59a029548b9f0bf498d1265d32c99476a22d4e0d7510",
-        "mac-arm64": "62eb9f52fbb07dd1c0a99e33f7ec64804d735fa3c7c3dd2e8c59b0d77a5c7677",
-        "windows-amd64": "a30d1be206b272d435320e5648ae52cfd3bcd6c460e2ca661fd9dfe7f6a8a410",
+        "linux-amd64": "0888b9267a79ec8c2bbddf2e28ec580d5c9b0551c9e970d68b4c908e6a801ae7",
+        "linux-arm64": "1529002c27dcecc1346c167e41ad9fa734b4c32243c1027791c48c902649627d",
+        "mac-amd64": "6fa60ac37f313d513fcf6932345f17ef3abca4d18911d85b07f97d1b5ff6e89b",
+        "mac-arm64": "a217cb4233702ffc8218211dc172c16248a78f6589b9fe0ad2e6a75b840aa09a",
+        "windows-amd64": "2bfadcc882b82c6a83ec4196d2e70460acad42287fd0e87f031a007a9c8f02f0",
     },
-    tag = "git_revision:d9a3256f18723930d8f66c2844431a0916510b33",
+    tag = "git_revision:cd521c29f4ccf0feb6c42f51e58520756a252d55",
 )
 use_repo(cipd, "bazel_test_all_linux-amd64")
 
