@@ -1,0 +1,37 @@
+load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
+
+go_library(
+    name = "gcs",
+    srcs = ["gcs.go"],
+    importpath = "go.skia.org/infra/sk/go/gcs",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//go/auth",
+        "//go/gcs",
+        "//go/luciauth",
+        "//go/skerr",
+        "//go/util",
+        "@com_github_urfave_cli_v2//:cli",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_chromium_go_luci//lucictx",
+        "@org_golang_google_api//option",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "gcs_test",
+    srcs = ["gcs_test.go"],
+    embed = [":gcs"],
+    deps = [
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_chromium_go_luci//lucictx",
+        "@org_golang_google_api//option",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
