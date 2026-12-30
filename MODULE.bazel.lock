@@ -1200,8 +1200,8 @@
         "bzlTransitiveDigest": "zFQPREJgEyD5QTfHAufFaMmv8NhrkP1NqmMjt7sTzwM=",
         "usagesDigest": "da5fH/t0uO4LcftLx08z3bjwXlYngTYVvSu+n02F6yY=",
         "recordedFileInputs": {
-          "@@//kube/basealpine/basealpine-with-git.lock.json": "495647fba9311f055e3e894a6f321b05d898190bdd277a6597073c1629ce5e40",
-          "@@//kube/basealpine/basealpine.lock.json": "803f55a89c1653db744d355d9ee7ee5abb48c99fd601816b7d0a46ae1b418fcf"
+          "@@//kube/basealpine/basealpine-with-git.lock.json": "59ea1ffbd5f6d43dc440708063425e1c313ffb53ebe2eba5b133f1619fc2dc1e",
+          "@@//kube/basealpine/basealpine.lock.json": "2b38e3ee1dd5b798fbe0d755c015184531f5b5700373d3972976c2ce83a08c67"
         },
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -1220,19 +1220,19 @@
               "architecture": "x86_64"
             }
           },
-          "basealpine-apk-install_musl_x86_64_1.2.5-r13": {
+          "basealpine-apk-install_musl_x86_64_1.2.5-r14": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "musl",
-              "version": "1.2.5-r13",
+              "version": "1.2.5-r14",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r13.apk",
-              "signature_range": "bytes=0-723",
-              "signature_checksum": "sha1-YQeIkLpAbaaCUWKUfFlbsWr9oak=",
-              "control_range": "bytes=724-1248",
-              "control_checksum": "sha1-Kd1D3m57UuRVKkGgKHd5yKqNj0s=",
-              "data_range": "bytes=1249-412386",
-              "data_checksum": "sha256-meegZ1VhmLm72qXW+8+uEY0ongIGzCwL7ZkcXZqNvl4="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r14.apk",
+              "signature_range": "bytes=0-721",
+              "signature_checksum": "sha1-ylHOOK2gXg7xfQrgm+WWrBdcANA=",
+              "control_range": "bytes=722-1248",
+              "control_checksum": "sha1-YG5fk1j/Fw14HML5gUUQ8im5uUY=",
+              "data_range": "bytes=1249-412456",
+              "data_checksum": "sha256-MYN2HmELuvgmQDPlqI++xldIT+jVyRW1gsaAG4iaRVw="
             }
           },
           "basealpine-apk-install_ncurses-terminfo-base_x86_64_6.5_p20250503-r0": {
@@ -1421,19 +1421,19 @@
               "architecture": "x86_64"
             }
           },
-          "basealpine-with-git-apk-install_musl_x86_64_1.2.5-r13": {
+          "basealpine-with-git-apk-install_musl_x86_64_1.2.5-r14": {
             "repoRuleId": "@@rules_apko+//apko/private:apk.bzl%apk_import",
             "attributes": {
               "package_name": "musl",
-              "version": "1.2.5-r13",
+              "version": "1.2.5-r14",
               "architecture": "x86_64",
-              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r13.apk",
-              "signature_range": "bytes=0-723",
-              "signature_checksum": "sha1-YQeIkLpAbaaCUWKUfFlbsWr9oak=",
-              "control_range": "bytes=724-1248",
-              "control_checksum": "sha1-Kd1D3m57UuRVKkGgKHd5yKqNj0s=",
-              "data_range": "bytes=1249-412386",
-              "data_checksum": "sha256-meegZ1VhmLm72qXW+8+uEY0ongIGzCwL7ZkcXZqNvl4="
+              "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r14.apk",
+              "signature_range": "bytes=0-721",
+              "signature_checksum": "sha1-ylHOOK2gXg7xfQrgm+WWrBdcANA=",
+              "control_range": "bytes=722-1248",
+              "control_checksum": "sha1-YG5fk1j/Fw14HML5gUUQ8im5uUY=",
+              "data_range": "bytes=1249-412456",
+              "data_checksum": "sha256-MYN2HmELuvgmQDPlqI++xldIT+jVyRW1gsaAG4iaRVw="
             }
           },
           "basealpine-with-git-apk-install_ncurses-terminfo-base_x86_64_6.5_p20250503-r0": {

@@ -22,22 +22,22 @@
     "packages": [
       {
         "name": "musl",
-        "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r13.apk",
-        "version": "1.2.5-r13",
+        "url": "https://dl-4.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r14.apk",
+        "version": "1.2.5-r14",
         "architecture": "x86_64",
         "signature": {
-          "range": "bytes=0-723",
-          "checksum": "sha1-YQeIkLpAbaaCUWKUfFlbsWr9oak="
+          "range": "bytes=0-721",
+          "checksum": "sha1-ylHOOK2gXg7xfQrgm+WWrBdcANA="
         },
         "control": {
-          "range": "bytes=724-1248",
-          "checksum": "sha1-Kd1D3m57UuRVKkGgKHd5yKqNj0s="
+          "range": "bytes=722-1248",
+          "checksum": "sha1-YG5fk1j/Fw14HML5gUUQ8im5uUY="
         },
         "data": {
-          "range": "bytes=1249-412386",
-          "checksum": "sha256-meegZ1VhmLm72qXW+8+uEY0ongIGzCwL7ZkcXZqNvl4="
+          "range": "bytes=1249-412456",
+          "checksum": "sha256-MYN2HmELuvgmQDPlqI++xldIT+jVyRW1gsaAG4iaRVw="
         },
-        "checksum": "Q1Kd1D3m57UuRVKkGgKHd5yKqNj0s="
+        "checksum": "Q1YG5fk1j/Fw14HML5gUUQ8im5uUY="
       },
       {
         "name": "ncurses-terminfo-base",
