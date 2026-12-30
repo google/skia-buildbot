@@ -8,13 +8,20 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
-	"fmt"
-
+	"go.skia.org/infra/go/exec"
 	"go.skia.org/infra/go/git"
+	"go.skia.org/infra/go/skerr"
+	goldauth "go.skia.org/infra/gold-client/go/auth"
+	"go.skia.org/infra/gold-client/go/goldclient"
+	"go.skia.org/infra/golden/go/jsonio"
+	"go.skia.org/infra/golden/go/types"
+	"go.skia.org/infra/puppeteer-tests/bazel/extract_puppeteer_screenshots/extract"
 	"go.skia.org/infra/task_driver/go/lib/bazel"
 	"go.skia.org/infra/task_driver/go/lib/checkout"
 	"go.skia.org/infra/task_driver/go/lib/os_steps"
@@ -96,102 +103,156 @@ func main() {
 	}
 
 	// Upload to Gold all screenshots produced by Puppeteer tests in the previous step.
-	if err := uploadPuppeteerScreenshotsToGold(ctx, bzl); err != nil {
+	if err := uploadPuppeteerScreenshotsToGold(ctx); err != nil {
 		td.Fatal(ctx, err)
 	}
 }
 
-// goldctl invokes goldctl with the given arguments.
-func goldctl(ctx context.Context, bzl *bazel.Bazel, args ...string) error {
-	bazelCommand := []string{
-		// Unset this flag, which is set in //.bazelrc to point to //bazel/get_workspace_status.sh.
-		// This script invokes "git fetch", which can be slow, and we'll be invoking goldctl via
-		// Bazel hundreds of times (once per screenshot).
-		"--workspace_status_command=",
-		"//gold-client/cmd/goldctl",
-		"--",
+func withGoldStepLogs(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, goldclient.LogWriterKey, td.NewLogStream(ctx, "stdout", td.SeverityInfo))
+	ctx = context.WithValue(ctx, goldclient.ErrorWriterKey, td.NewLogStream(ctx, "stderr", td.SeverityError))
+	if *local {
+		// Bypass td's execCtx so GsutilImpl's CombinedOutput buffer is not wrapped into
+		// separate Stdout/Stderr MultiWriters that race on concurrent writes.
+		ctx = exec.NewContext(ctx, exec.DefaultRun)
 	}
-	bazelCommand = append(bazelCommand, args...)
-	_, err := bzl.Do(ctx, "run", bazelCommand...)
-	return err
+	return ctx
+}
+
+func goldResultsFromFlags(revision, patchIssue, patchSet, buildbucketID string) (jsonio.GoldResults, error) {
+	if (patchIssue == "") != (patchSet == "") {
+		return jsonio.GoldResults{}, skerr.Fmt("--patch_issue (%q) and --patch_set (%q) must either both be set or both be empty", patchIssue, patchSet)
+	}
+	gr := jsonio.GoldResults{
+		GitHash: revision,
+		Key: map[string]string{
+			"build_system":    "bazel",
+			types.CorpusField: "infra",
+		},
+	}
+	if patchIssue != "" && patchSet != "" {
+		patchsetOrder, err := strconv.Atoi(patchSet)
+		if err != nil {
+			return jsonio.GoldResults{}, skerr.Wrapf(err, "parsing --patch_set %q as integer", patchSet)
+		}
+		gr.CodeReviewSystem = "gerrit"
+		gr.ContinuousIntegrationSystem = "buildbucket"
+		gr.ChangelistID = patchIssue
+		gr.PatchsetOrder = patchsetOrder
+		gr.TryJobID = buildbucketID
+	}
+	return gr, nil
 }
 
 // uploadPuppeteerScreenshotsToGold gathers all screenshots produced by Puppeteer tests and uploads
 // them to Gold.
-func uploadPuppeteerScreenshotsToGold(ctx context.Context, bzl *bazel.Bazel) error {
+func uploadPuppeteerScreenshotsToGold(ctx context.Context) error {
 	// Extract screenshots.
 	puppeteerScreenshotsDir, err := os_steps.TempDir(ctx, "", "puppeteer-screenshots-*")
 	if err != nil {
 		return err
 	}
-	if _, err := bzl.Do(ctx, "run", "//:extract_puppeteer_screenshots", "--", "--output_dir", puppeteerScreenshotsDir); err != nil {
+	if err := td.Do(ctx, td.Props("Extract Puppeteer screenshots"), func(ctx context.Context) error {
+		return extract.Extract(gitDir.Dir(), puppeteerScreenshotsDir)
+	}); err != nil {
 		return err
 	}
 
-	// Create working directory for goldctl.
-	goldctlWorkDir, err := os_steps.TempDir(ctx, "", "goldctl-workdir-*")
+	// Create working directory for Gold client state.
+	goldWorkDir, err := os_steps.TempDir(ctx, "", "gold-workdir-*")
 	if err != nil {
 		return err
 	}
 
-	// Authorize goldctl.
-	if *local {
-		if err := goldctl(ctx, bzl, "auth", "--work-dir", goldctlWorkDir); err != nil {
-			return err
+	// Authorize Gold client and attach authenticated network clients to the context.
+	var goldCtx context.Context
+	if err := td.Do(ctx, td.Props("Authenticate Gold client"), func(_ context.Context) error {
+		if *local {
+			if err := goldauth.InitGSUtil(goldWorkDir); err != nil {
+				return skerr.Wrap(err)
+			}
+		} else {
+			if err := goldauth.InitLUCIAuth(goldWorkDir); err != nil {
+				return skerr.Wrap(err)
+			}
 		}
-	} else {
-		if err := goldctl(ctx, bzl, "auth", "--work-dir", goldctlWorkDir, "--luci"); err != nil {
-			return err
+		authOpt, err := goldauth.LoadAuthOpt(goldWorkDir)
+		if err != nil {
+			return skerr.Wrap(err)
 		}
+		if err := authOpt.Validate(); err != nil {
+			return skerr.Wrap(err)
+		}
+		gcsUploader, err := authOpt.GetGCSUploader(ctx)
+		if err != nil {
+			return skerr.Wrap(err)
+		}
+		httpClient, err := authOpt.GetHTTPClient()
+		if err != nil {
+			return skerr.Wrap(err)
+		}
+		imageDownloader, err := authOpt.GetImageDownloader()
+		if err != nil {
+			return skerr.Wrap(err)
+		}
+		goldCtx = goldclient.WithContext(ctx, gcsUploader, httpClient, imageDownloader)
+		return nil
+	}); err != nil {
+		return err
 	}
 
-	// Initialize goldctl.
-	args := []string{
-		"imgtest", "init",
-		"--work-dir", goldctlWorkDir,
-		"--instance", "skia-infra",
-		"--git_hash", *checkoutFlags.Revision,
-		"--corpus", "infra",
-		"--key", "build_system:bazel",
+	gr, err := goldResultsFromFlags(*checkoutFlags.Revision, *checkoutFlags.PatchIssue, *checkoutFlags.PatchSet, *buildbucketBuildID)
+	if err != nil {
+		return skerr.Wrap(err)
 	}
-	if *checkoutFlags.PatchIssue != "" && *checkoutFlags.PatchSet != "" {
-		extraArgs := []string{
-			"--crs", "gerrit",
-			"--cis", "buildbucket",
-			"--changelist", *checkoutFlags.PatchIssue,
-			"--patchset", *checkoutFlags.PatchSet, // Note that this is the patchset "order", i.e. a positive integer.
-			"--jobid", *buildbucketBuildID,
+	return uploadScreenshotsToGold(goldCtx, puppeteerScreenshotsDir, goldWorkDir, gr)
+}
+
+func uploadScreenshotsToGold(ctx context.Context, screenshotsDir, goldWorkDir string, gr jsonio.GoldResults) error {
+	// Initialize Gold client and load known hashes and baseline.
+	var goldClient *goldclient.CloudClient
+	if err := td.Do(ctx, td.Props("Initialize Gold client"), func(ctx context.Context) error {
+		ctx = withGoldStepLogs(ctx)
+		var err error
+		goldClient, err = goldclient.NewCloudClient(goldclient.GoldClientConfig{
+			InstanceID: "skia-infra",
+			WorkDir:    goldWorkDir,
+		})
+		if err != nil {
+			return skerr.Wrap(err)
 		}
-		args = append(args, extraArgs...)
-	}
-	if err := goldctl(ctx, bzl, args...); err != nil {
+		return goldClient.SetSharedConfig(ctx, gr, false)
+	}); err != nil {
 		return err
 	}
 
 	// Add screenshots.
-	fileInfos, err := os_steps.ReadDir(ctx, puppeteerScreenshotsDir)
+	fileInfos, err := os_steps.ReadDir(ctx, screenshotsDir)
 	if err != nil {
 		return err
 	}
-	err = td.Do(ctx, td.Props(fmt.Sprintf("Add %d images to goldctl", len(fileInfos))), func(ctx context.Context) error {
-		for _, fileInfo := range fileInfos {
-			testName := strings.TrimSuffix(filepath.Base(fileInfo.Name()), filepath.Ext(fileInfo.Name()))
-			args := []string{
-				"imgtest", "add",
-				"--work-dir", goldctlWorkDir,
-				"--png-file", filepath.Join(puppeteerScreenshotsDir, fileInfo.Name()),
-				"--test-name", testName,
-			}
-			if err := goldctl(ctx, bzl, args...); err != nil {
-				return err
+	imageFiles := make([]string, 0, len(fileInfos))
+	for _, fileInfo := range fileInfos {
+		if !fileInfo.IsDir() {
+			imageFiles = append(imageFiles, fileInfo.Name())
+		}
+	}
+	if err := td.Do(ctx, td.Props(fmt.Sprintf("Add %d images to Gold", len(imageFiles))), func(ctx context.Context) error {
+		ctx = withGoldStepLogs(ctx)
+		for _, fileName := range imageFiles {
+			testName := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+			if _, err := goldClient.Test(ctx, types.TestName(testName), filepath.Join(screenshotsDir, fileName), "", nil, nil); err != nil {
+				return skerr.Wrapf(err, "adding test %q", testName)
 			}
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 
 	// Finalize and upload screenshots to Gold.
-	return goldctl(ctx, bzl, "imgtest", "finalize", "--work-dir", goldctlWorkDir)
+	return td.Do(ctx, td.Props("Finalize Gold upload"), func(ctx context.Context) error {
+		ctx = withGoldStepLogs(ctx)
+		return goldClient.Finalize(ctx)
+	})
 }

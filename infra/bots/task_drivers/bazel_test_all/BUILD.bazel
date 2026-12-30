@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("//bazel/go:go_test.bzl", "go_test")
 
 go_library(
     name = "bazel_test_all_lib",
@@ -6,7 +7,14 @@ go_library(
     importpath = "go.skia.org/infra/infra/bots/task_drivers/bazel_test_all",
     visibility = ["//visibility:private"],
     deps = [
+        "//go/exec",
         "//go/git",
+        "//go/skerr",
+        "//gold-client/go/auth",
+        "//gold-client/go/goldclient",
+        "//golden/go/jsonio",
+        "//golden/go/types",
+        "//puppeteer-tests/bazel/extract_puppeteer_screenshots/extract",
         "//task_driver/go/lib/bazel",
         "//task_driver/go/lib/checkout",
         "//task_driver/go/lib/os_steps",
@@ -18,4 +26,21 @@ go_binary(
     name = "bazel_test_all",
     embed = [":bazel_test_all_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bazel_test_all_test",
+    srcs = ["bazel_test_all_test.go"],
+    embed = [":bazel_test_all_lib"],
+    deps = [
+        "//go/exec",
+        "//gold-client/go/goldclient",
+        "//gold-client/go/mocks",
+        "//golden/go/jsonio",
+        "//golden/go/types",
+        "//task_driver/go/td",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//mock",
+        "@com_github_stretchr_testify//require",
+    ],
 )
