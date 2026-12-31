@@ -2280,7 +2280,7 @@
     "@@rules_oci+//oci:extensions.bzl%oci": {
       "general": {
         "bzlTransitiveDigest": "48mBsGmRAc9avLzUVYibjYzgMDj5MPLQjRGJUm1fvjA=",
-        "usagesDigest": "uVwDagiQm3/DhYX3kkEGfJPMS5q5bMadLVd0qQ9KI3s=",
+        "usagesDigest": "WBSoP3fwbSFv4NKbPmBSgxQ8yJkeoCawoqzg6T8vtcw=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
@@ -2373,7 +2373,7 @@
               "scheme": "https",
               "registry": "gcr.io",
               "repository": "skia-public/basealpine",
-              "identifier": "sha256:bb61185f150bba319f3cf5b887730fe4875a28a524091039871670c93803cd04",
+              "identifier": "sha256:b303e45c8203c650ea627749689d9138eae89bb71fe70b1c179f2c92e8f1c99c",
               "target_name": "basealpine_single",
               "bazel_tags": []
             }
@@ -2386,7 +2386,7 @@
               "scheme": "https",
               "registry": "gcr.io",
               "repository": "skia-public/basealpine",
-              "identifier": "sha256:bb61185f150bba319f3cf5b887730fe4875a28a524091039871670c93803cd04",
+              "identifier": "sha256:b303e45c8203c650ea627749689d9138eae89bb71fe70b1c179f2c92e8f1c99c",
               "platforms": {},
               "platform": "@@rules_oci+//oci:basealpine_single",
               "bzlmod_repository": "basealpine",
