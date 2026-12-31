@@ -825,13 +825,13 @@ cipd.download_http(
     name = "command_wrapper",
     cipd_package = "skia/tools/command_wrapper/${platform}",
     platform_to_sha256 = {
-        "linux-amd64": "64b760bae175a1f66cef049bcb720e881ccb9f4a2fa834bbc24c08dcf2e1c0cb",
-        "linux-arm64": "79d32be5be31385778749163872296a719e704ab338b518d375fec609db44263",
-        "mac-amd64": "7da623ad8ebf777c8acef8b49ca86801b9d54537a744f8f04f8975db19a19d61",
-        "mac-arm64": "8ff5931f1d0e528a3398ae699edb5a6598c2fc88e47a9c8bf26a40d00208d318",
-        "windows-amd64": "e44179fe0a9a583ea66c18564a75148468af1ec420ccc7e6cf81caf7bbceaea6",
+        "linux-amd64": "d21a3a898ec4131f7f8d36e7c04d5f23c1b32bd11f11ae73e955a281a7eda691",
+        "linux-arm64": "d63d9c96efa0f1f0a6e93b1a8bb0a22eb5fe68324a8fcbb4a94e97e59df052fb",
+        "mac-amd64": "cc5dbd036a9ba28092ef837556caeb625f8f6757a293a52347efb3ff0862f68c",
+        "mac-arm64": "2b50cd0e546db3ec53bff67b2bc2a06657982727e10466e1a9951ffbaf3f45a5",
+        "windows-amd64": "afae24951b12974fd83d9b8d1add31cfc5c99a3eebe3caa368ae09f7ba3676b9",
     },
-    tag = "git_revision:35d683c5cfd1dfa85812e5b1b518307b5c500fa0",
+    tag = "git_revision:6f0c6f00f1db06485c7a052ed718e489ca1c8583",
 )
 use_repo(cipd, "command_wrapper_linux-amd64")
 
